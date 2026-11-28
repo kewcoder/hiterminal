@@ -181,8 +181,15 @@ import WebKit
         detached.window.performClose(nil)
         try check(workspace.window.isVisible && visible(WKWebView.self).first === first,
                   "Closing a separate window leaves the original workspace running")
-        workspace.toggleFiles()
-        try check(visible(WKWebView.self).isEmpty, "Files hides the terminal workspace")
+        guard let toolbar = workspace.window.toolbar,
+              let leadingControls = toolbar.items.first?.view,
+              let tabs = children(NSSegmentedControl.self, in: leadingControls).first,
+              let selectTab = tabs.action else { throw WorkspaceError("Missing leading toolbar tabs") }
+        try check(tabs.selectedSegment == 0 && tabs.label(forSegment: 0) == "CLI",
+                  "CLI is selected in the leading toolbar")
+        tabs.selectedSegment = 2
+        _ = NSApp.sendAction(selectTab, to: tabs.target, from: tabs)
+        try check(tabs.selectedSegment == 2 && visible(WKWebView.self).isEmpty, "Files tab is selected and hides the terminal workspace")
         try await wait { self.visible(NSOutlineView.self).first?.numberOfRows ?? 0 > 0 }
         guard let browser = visible(NSOutlineView.self).first?.enclosingScrollView else {
             throw WorkspaceError("Missing Files browser")
@@ -217,8 +224,10 @@ import WebKit
         try await wait { self.visible(NSTextView.self).contains { $0.string.contains("+Hello from Studio") } }
         try check(visible(WKWebView.self).isEmpty && visible(FileTextView.self).isEmpty,
                   "Working Changes replaces Files and the terminal workspace")
-        workspace.toggleDiff()
-        try check(visible(WKWebView.self).first === first, "Closing Working Changes restores the same terminal")
+        try check(tabs.selectedSegment == 1, "The Diff shortcut updates the selected toolbar tab")
+        tabs.selectedSegment = 0
+        _ = NSApp.sendAction(selectTab, to: tabs.target, from: tabs)
+        try check(visible(WKWebView.self).first === first, "The CLI tab restores the same terminal")
         try await send("after-inspector\r", to: first)
         try await wait { await self.screen(first).contains("Reply=after-inspector") }
         workspace.nextTab()

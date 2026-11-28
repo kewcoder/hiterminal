@@ -1,6 +1,6 @@
 import AppKit
 
-enum Panel: String, Codable { case terminal, diff, files
+enum Panel: String, Codable, CaseIterable { case terminal, diff, files
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer().decode(String.self)
         self = value == "env" ? .files : Panel(rawValue: value) ?? .terminal
@@ -45,8 +45,9 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private let branchLabel = label("", size: 12, color: .secondaryLabelColor, mono: true)
     private let body = NSView(), stage = NSView(), inspector = NSView()
     private let diff = DiffPane(), files = FileBrowser()
-    private var diffButton: NSButton!, filesButton: NSButton!
-    private var welcome: NSView!, terminalPage: NSView!, chromeHelp: NSButton!
+    private let panelTabs = NSSegmentedControl(labels: ["CLI", "Diff", "Files"],
+                                                trackingMode: .selectOne, target: nil, action: nil)
+    private var welcome: NSView!, terminalPage: NSView!
     private var toolbarDelegate: ToolbarItems!
     var hasDirtyDrafts: Bool { states.values.contains { $0.drafts.values.contains { $0.dirty } } }
 
@@ -59,12 +60,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if !separate { window.setFrameAutosaveName("ClaudeWorkspace.Main") }
         if window.frame.origin == .zero { window.center() }
         window.delegate = self
-        diffButton = button("Diff", "plus.forwardslash.minus", target: self, action: #selector(toggleDiff))
-        filesButton = button("Files", "folder", target: self, action: #selector(toggleFiles))
-        for b in [diffButton!, filesButton!] { b.setButtonType(.toggle) }
-        chromeHelp = button("", "questionmark.circle", target: self, action: #selector(chromeInfo))
-        chromeHelp.toolTip = "Connect Claude in Chrome"
-        var controls: [NSView] = [diffButton!, filesButton!, chromeHelp!]
+        panelTabs.target = self
+        panelTabs.action = #selector(panelTabChanged)
+        panelTabs.setAccessibilityLabel("Workspace view")
+        var controls: [NSView] = [panelTabs]
         if !separate {
             let toggle = button("", "sidebar.left", target: self, action: #selector(toggleProjects))
             toggle.setButtonType(.toggle)
@@ -76,7 +75,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             branchLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 150).isActive = true
             controls.insert(branchLabel, at: 0)
         }
-        toolbarDelegate = ToolbarItems(right: stack(controls, gap: 5))
+        toolbarDelegate = ToolbarItems(controls: stack(controls, gap: 5))
         let toolbar = NSToolbar(identifier: "WorkspaceToolbar"); toolbar.delegate = toolbarDelegate
         toolbar.displayMode = .iconOnly; window.toolbar = toolbar; window.toolbarStyle = .unifiedCompact
 
@@ -306,9 +305,19 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     @objc func toggleDiff() { toggle(.diff) }
     @objc func toggleFiles() { toggle(.files) }
+    @objc private func panelTabChanged() {
+        let index = panelTabs.selectedSegment
+        guard Panel.allCases.indices.contains(index) else { return }
+        showPanel(Panel.allCases[index])
+    }
+
     private func toggle(_ panel: Panel) {
-        guard let state = current else { return }
-        state.prefs.panel = state.prefs.panel == panel ? .terminal : panel
+        showPanel(current?.prefs.panel == panel ? .terminal : panel)
+    }
+
+    private func showPanel(_ panel: Panel) {
+        guard let state = current, state.prefs.panel != panel else { return }
+        state.prefs.panel = panel
         redraw(); persist(); scheduleRefresh(immediate: true)
         visibleDeck?.focus()
     }
@@ -321,8 +330,9 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         stage.isHidden = panel != .terminal
         inspector.isHidden = panel == .terminal
         diff.content.isHidden = panel != .diff; files.content.isHidden = panel != .files
-        diffButton.isEnabled = current != nil; filesButton.isEnabled = current != nil
-        diffButton.state = panel == .diff ? .on : .off; filesButton.state = panel == .files ? .on : .off
+        panelTabs.selectedSegment = Panel.allCases.firstIndex(of: panel) ?? 0
+        panelTabs.setEnabled(current != nil, forSegment: 1)
+        panelTabs.setEnabled(current != nil, forSegment: 2)
         branchLabel.stringValue = current?.branch ?? ""
         if panel == .files { loadFile() }
         if panel == .diff { diff.display([], message: "Reading Git changes…", force: true) }
@@ -409,15 +419,15 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 }
 
 final class ToolbarItems: NSObject, NSToolbarDelegate {
-    let right: NSView
-    init(right: NSView) { self.right = right }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, .init("inspectors")] }
+    let controls: NSView
+    init(controls: NSView) { self.controls = controls }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.init("inspectors"), .flexibleSpace] }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarAllowedItemIdentifiers(toolbar) }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: id)
-        item.view = right
-        item.label = "Inspectors"
+        item.view = controls
+        item.label = "Workspace"
         return item
     }
 }
