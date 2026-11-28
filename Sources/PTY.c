@@ -13,7 +13,7 @@
 
 extern char **environ;
 
-static pid_t start_pty(const char *executable, const char *folder, unsigned short cols, unsigned short rows, int shell_mode, const char *command, int *master) {
+static pid_t start_pty(const char *executable, const char *folder, unsigned short cols, unsigned short rows, char *const args[], int *master) {
     // Prepare all allocated data before fork. The GUI process is multithreaded.
     size_t count = 0;
     while (environ[count]) count++;
@@ -35,7 +35,6 @@ static pid_t start_pty(const char *executable, const char *folder, unsigned shor
     env[n++] = search; env[n++] = pwd; env[n++] = "TERM=xterm-256color";
     env[n++] = "COLORTERM=truecolor"; env[n++] = "TERM_PROGRAM=Hiterminal";
     struct winsize size = {.ws_col=cols, .ws_row=rows};
-    char *const args[] = {(char *)executable, command ? "-lc" : shell_mode ? "-l" : "--chrome", (char *)command, NULL};
     pid_t pid = forkpty(master, NULL, NULL, &size);
     if (pid == 0) {
         sigset_t mask;
@@ -55,11 +54,18 @@ static pid_t start_pty(const char *executable, const char *folder, unsigned shor
 }
 
 pid_t cw_start(const char *executable, const char *folder, unsigned short cols, unsigned short rows, int shell_mode, int *master) {
-    return start_pty(executable, folder, cols, rows, shell_mode, NULL, master);
+    char *const args[] = {(char *)executable, shell_mode ? "-l" : "--chrome", NULL};
+    return start_pty(executable, folder, cols, rows, args, master);
 }
 
 pid_t cw_start_command(const char *executable, const char *folder, unsigned short cols, unsigned short rows, const char *command, int *master) {
-    return start_pty(executable, folder, cols, rows, 1, command, master);
+    char *const args[] = {(char *)executable, "-lc", (char *)command, NULL};
+    return start_pty(executable, folder, cols, rows, args, master);
+}
+
+pid_t cw_start_claude(const char *executable, const char *folder, unsigned short cols, unsigned short rows, const char *session_flag, const char *session_id, int *master) {
+    char *const args[] = {(char *)executable, "--chrome", (char *)session_flag, (char *)session_id, NULL};
+    return start_pty(executable, folder, cols, rows, args, master);
 }
 
 void cw_resize(int master, unsigned short cols, unsigned short rows) {

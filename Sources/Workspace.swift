@@ -10,6 +10,7 @@ struct Preferences: Codable {
     var panel: Panel = .terminal
     var filePath: String?
     var env: String? // Reads the file selection from version 0.1.
+    var claudeTabs: [SavedClaudeTab]? // Claude tabs to resume when the worktree opens again.
 }
 
 final class Worktree {
@@ -183,7 +184,16 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         guard let state = current else { return }
         if !saved.contains(where: { $0.path == path }) { saved.append(state.prefs) }
         if state.deck == nil {
-            let deck = TerminalDeck(root: repo.root, startWithClaude: startWithClaude); state.deck = deck; pin(deck.content, in: terminalPage)
+            // A separate window does not save its tabs, so it starts fresh instead of resuming the main window's chats.
+            let restore = separate ? [] : (state.prefs.claudeTabs ?? []).filter { ClaudeHistory.isSessionID($0.session) }
+            let deck = TerminalDeck(root: repo.root, startWithClaude: startWithClaude, restore: restore)
+            state.deck = deck; pin(deck.content, in: terminalPage)
+            state.prefs.claudeTabs = deck.savedClaudeTabs()
+            deck.onChange = { [weak self, weak state, weak deck] in
+                guard let self, let state, let deck else { return }
+                state.prefs.claudeTabs = deck.savedClaudeTabs()
+                self.persist()
+            }
         }
         for other in states.values { other.deck?.content.isHidden = other !== state }
         watcher = ChangeWatch(paths: repo.watchPaths) { [weak self] in self?.scheduleRefresh() }
@@ -212,8 +222,8 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     private func persist() {
         guard !separate else { return }
-        if let current, let index = saved.firstIndex(where: { $0.path == current.repo.root.path }) {
-            saved[index] = current.prefs
+        for state in states.values {
+            if let index = saved.firstIndex(where: { $0.path == state.repo.root.path }) { saved[index] = state.prefs }
         }
         if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: "worktrees") }
         UserDefaults.standard.set(current?.repo.root.path, forKey: "activeWorktree")
@@ -406,6 +416,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         return current?.deck
     }
     @objc func newClaude() { visibleDeck?.addClaude() }
+    @objc func claudeHistory() { visibleDeck?.showHistory() }
     @objc func newShell() { visibleDeck?.addShell() }
     @objc func splitRight() { visibleDeck?.splitRight() }
     @objc func splitBelow() { visibleDeck?.splitBelow() }
@@ -452,7 +463,12 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             }
         }
     }
-    func shutdown() { watcher = nil; pending?.cancel(); states.values.forEach { $0.deck?.stop() } }
+    func shutdown() {
+        watcher = nil; pending?.cancel()
+        for state in states.values { if let deck = state.deck { state.prefs.claudeTabs = deck.savedClaudeTabs() } }
+        persist()
+        states.values.forEach { $0.deck?.stop() }
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if !separate { closeMainWindow?(); return false }
         guard hasDirtyDrafts else { return true }

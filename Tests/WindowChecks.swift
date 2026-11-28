@@ -92,16 +92,26 @@ import WebKit
         """
         try Data(serverCode.utf8).write(to: server)
         let cli = folder.appendingPathComponent("claude-test")
-        let fixture = "#!/bin/sh\nif [ -z \"${NO_COLOR+x}\" ]; then printf '\\033[38;2;218;119;86mFixture active [%s]\\033[0m\\n' \"$1\"; else echo \"Fixture active [$1]\"; fi\nwhile IFS= read -r cmd; do\ncase \"$cmd\" in\nfinish) echo SESSION_FINISHED; exit 0;;\n*) echo \"Reply=$cmd\";;\nesac\ndone\n"
+        let fixture = "#!/bin/sh\nif [ -z \"${NO_COLOR+x}\" ]; then printf '\\033[38;2;218;119;86mFixture active [%s]\\033[0m\\n' \"$1\"; else echo \"Fixture active [$1]\"; fi\necho \"Args [$*]\"\nwhile IFS= read -r cmd; do\ncase \"$cmd\" in\nfinish) echo SESSION_FINISHED; exit 0;;\n*) echo \"Reply=$cmd\";;\nesac\ndone\n"
         try Data(fixture.utf8).write(to: cli); chmod(cli.path, 0o755)
         UserDefaults.standard.set(cli.path, forKey: "claudeExecutable")
         UserDefaults.standard.removeObject(forKey: "worktrees")
         UserDefaults.standard.removeObject(forKey: "activeWorktree")
         UserDefaults.standard.removeObject(forKey: "projectsHidden")
         setenv("NO_COLOR", "1", 1)
+        setenv("CLAUDE_CONFIG_DIR", folder.appendingPathComponent("claude-config").path, 1)
         workspace = Workspace(); workspace.present(restore: false); workspace.open(root)
         try await wait { guard let web = self.visible(WKWebView.self).first else { return false }; return await self.screen(web).contains("Fixture active [--chrome]") }
         let first = visible(WKWebView.self)[0]
+        let repoRoot = try GitRepository(folder: root).root
+        func savedTabs() throws -> [SavedClaudeTab] {
+            let records = try JSONDecoder().decode([Preferences].self, from: UserDefaults.standard.data(forKey: "worktrees") ?? Data("[]".utf8))
+            return records.first { $0.path == repoRoot.path }?.claudeTabs ?? []
+        }
+        guard let session = try savedTabs().first?.session else { throw WorkspaceError("The new Claude tab was not saved") }
+        try await wait { await self.screen(first).contains("Args [--chrome --session-id \(session)]") }
+        try check(try savedTabs().count == 1 && UUID(uuidString: session) != nil,
+                  "A new Claude tab starts its own session with --session-id and is saved")
         let appColor = """
         [...document.querySelectorAll('.xterm-rows span')].some(span =>
             span.textContent.includes('Fixture active') && getComputedStyle(span).color === 'rgb(218, 119, 86)')
@@ -351,6 +361,23 @@ import WebKit
         workspace.window.endSheet(confirmation, returnCode: .alertSecondButtonReturn)
         try await wait { !self.visible(TerminalDragButton.self).contains { $0.title.hasPrefix("Development shell") } }
         try check(visible(WKWebView.self).first === first, "Closing a split tab leaves the other terminal tab open")
+
+        let history = ClaudeHistory.folder(for: repoRoot)
+        try fm.createDirectory(at: history, withIntermediateDirectories: true)
+        try Data(#"{"type":"ai-title","aiTitle":"Saved chat"}"#.utf8).write(to: history.appendingPathComponent(session + ".jsonl"))
+        try check(ClaudeHistory.chats(for: repoRoot).map(\.title) == ["Saved chat"], "Chat history lists the tab's conversation")
+        guard let savedName = try savedTabs().first(where: { $0.session == session })?.name else {
+            throw WorkspaceError("The Claude tab is no longer saved")
+        }
+        workspace.shutdown(); workspace.window.orderOut(nil)
+        let reopened = Workspace(); workspace = reopened
+        reopened.present(restore: false); reopened.open(root)
+        try await wait {
+            guard let web = self.visible(WKWebView.self).first else { return false }
+            return await self.screen(web).contains("Args [--chrome --resume \(session)]")
+        }
+        try check(true, "Reopening the app resumes the saved Claude tab with --resume")
+        try check(visible(TerminalDragButton.self).contains { $0.title == savedName }, "The resumed tab keeps its name")
 
     }
 }

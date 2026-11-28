@@ -10,6 +10,9 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     var onFocus: (() -> Void)?
     let root: URL
     let command: String?
+    /// The Claude Code session this tab runs. A new tab starts it with `--session-id`; once Claude Code has
+    /// written its transcript, every later start, after a restart or an app relaunch, uses `--resume`.
+    let claudeSession: String?
     let id = UUID()
     private var commandOutput = Data()
     private var transcriptTruncated = false
@@ -28,10 +31,13 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     private var processExit: Int32?
     private var endedOutput = false
 
-    init(root: URL, kind: TerminalKind, command: String? = nil) {
+    init(root: URL, kind: TerminalKind, command: String? = nil, claudeSession: String? = nil) {
         self.kind = kind
         self.root = root
         self.command = command
+        self.claudeSession = kind == .claude && command == nil
+            ? (claudeSession.flatMap { ClaudeHistory.isSessionID($0) ? $0.lowercased() : nil } ?? UUID().uuidString.lowercased())
+            : nil
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         view = WKWebView(frame: .zero, configuration: config)
@@ -66,6 +72,9 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         needsExecutable = false
         if let command {
             pid = cw_start_command(file, root.path, cols, rows, command, &master)
+        } else if let session = claudeSession {
+            let flag = ClaudeHistory.exists(session, root: root) ? "--resume" : "--session-id"
+            pid = cw_start_claude(file, root.path, cols, rows, flag, session, &master)
         } else {
             pid = cw_start(file, root.path, cols, rows, kind == .shell ? 1 : 0, &master)
         }

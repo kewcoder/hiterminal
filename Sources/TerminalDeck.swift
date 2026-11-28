@@ -9,8 +9,8 @@ private final class Pane: NSObject {
     private let state = label("", size: 11, color: .secondaryLabelColor)
     private let activeBadge = label("Active", size: 11, weight: .semibold, color: .controlAccentColor)
     private var restart: NSButton!, choose: NSButton!
-    init(root: URL, kind: TerminalKind, command: String? = nil) {
-        session = TerminalSession(root: root, kind: kind, command: command)
+    init(root: URL, kind: TerminalKind, command: String? = nil, claudeSession: String? = nil) {
+        session = TerminalSession(root: root, kind: kind, command: command, claudeSession: claudeSession)
         super.init()
         restart = button("Restart", "arrow.clockwise", target: self, action: #selector(retry))
         choose = button("Choose executable…", target: self, action: #selector(chooseCLI))
@@ -138,7 +138,10 @@ final class TerminalDeck: NSObject {
     private enum Destination { case bar(Int), edge(TerminalTab, Pane, DockEdge) }
     private let preview = NSView()
     private var actionRow: NSView!
-    init(root: URL, startWithClaude: Bool = true) {
+    private var historyButton: NSButton!
+    /// Called when the set of Claude tabs, their order or their names change, so the workspace can save them.
+    var onChange: (() -> Void)?
+    init(root: URL, startWithClaude: Bool = true, restore: [SavedClaudeTab] = []) {
         self.root = root
         super.init()
         content.wantsLayer = true; content.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -156,7 +159,10 @@ final class TerminalDeck: NSObject {
             control.toolTip = "Click for a new " + kind.rawValue + " tab, or drag to split"
             wire(control, source: .new(kind)); return control
         }
-        let bar = stack([tabScroll, launcher(.shell, "terminal", #selector(addShell)),
+        historyButton = button("", "clock.arrow.circlepath", target: self, action: #selector(showHistory))
+        historyButton.toolTip = "Claude Code chats in this worktree"
+        historyButton.setAccessibilityLabel("Claude Code chat history")
+        let bar = stack([tabScroll, historyButton, launcher(.shell, "terminal", #selector(addShell)),
                          launcher(.claude, "plus", #selector(addClaude))], gap: 4)
         let row = padded(bar, x: 9, y: 2)
         actionRow = row
@@ -169,10 +175,13 @@ final class TerminalDeck: NSObject {
         empty = NSView(); blank.translatesAutoresizingMaskIntoConstraints = false; empty.addSubview(blank)
         NSLayoutConstraint.activate([blank.centerXAnchor.constraint(equalTo: empty.centerXAnchor), blank.centerYAnchor.constraint(equalTo: empty.centerYAnchor)])
         pin(empty, in: page)
-        if startWithClaude { addClaude() }
+        if !restore.isEmpty {
+            for saved in restore { newTab(.claude, title: saved.name, claudeSession: saved.session, notify: false) }
+            if let first = tabs.first { activate(first) }
+        } else if startWithClaude { addClaude() }
     }
-    private func makePane(_ kind: TerminalKind, command: String? = nil) -> Pane {
-        let pane = Pane(root: root, kind: kind, command: command)
+    private func makePane(_ kind: TerminalKind, command: String? = nil, claudeSession: String? = nil) -> Pane {
+        let pane = Pane(root: root, kind: kind, command: command, claudeSession: claudeSession)
         wire(pane.grip, source: .pane(pane))
         pane.onClose = { [weak self, weak pane] in
             guard let self, let pane, let tab = self.selected,
@@ -186,14 +195,74 @@ final class TerminalDeck: NSObject {
         return pane
     }
     @discardableResult
-    private func newTab(_ kind: TerminalKind, title: String? = nil, command: String? = nil) -> Pane {
+    private func newTab(_ kind: TerminalKind, title: String? = nil, command: String? = nil,
+                        claudeSession: String? = nil, notify: Bool = true) -> Pane {
         serial += 1
-        let pane = makePane(kind, command: command)
+        let pane = makePane(kind, command: command, claudeSession: claudeSession)
         let name = title ?? "\(kind.rawValue) \(serial)"
         let tab = TerminalTab(name: name, pane: pane)
-        if command != nil { pane.customTabName = name }
+        if command != nil || title != nil { pane.customTabName = name }
         tabs.append(tab); pin(tab.holder, in: page); tab.render(); activate(tab)
+        if notify { onChange?() }
         return pane
+    }
+
+    /// The open Claude tabs, in tab order, for the next launch. A split tab saves each Claude pane.
+    func savedClaudeTabs() -> [SavedClaudeTab] {
+        tabs.flatMap { tab in
+            tab.layout.panes.compactMap { pane in
+                guard let session = pane.session.claudeSession else { return nil }
+                let name = tab.layout.panes.count == 1 ? tab.name : pane.customTabName ?? tab.name
+                return SavedClaudeTab(session: session, name: name)
+            }
+        }
+    }
+
+    /// Shows the tab that runs this conversation, or opens a new tab that resumes it.
+    func openChat(_ chat: ClaudeChat) {
+        if let tab = tabs.first(where: { $0.layout.panes.contains { $0.session.claudeSession == chat.id } }),
+           let pane = tab.layout.panes.first(where: { $0.session.claudeSession == chat.id }) {
+            tab.active = pane; activate(tab); return
+        }
+        newTab(.claude, title: chat.title, claudeSession: chat.id)
+    }
+
+    @objc func showHistory() {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let chats = ClaudeHistory.chats(for: root)
+        let open = Set(tabs.flatMap { $0.layout.panes }.compactMap { $0.session.claudeSession })
+        if chats.isEmpty {
+            let none = NSMenuItem(title: "No Claude Code chats in this worktree yet", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        } else {
+            let heading = NSMenuItem(title: "Resume a Claude Code chat", action: nil, keyEquivalent: "")
+            heading.isEnabled = false
+            menu.addItem(heading)
+        }
+        let ago = RelativeDateTimeFormatter()
+        ago.unitsStyle = .short
+        for chat in chats {
+            let item = NSMenuItem(title: chat.title, action: #selector(openChatItem(_:)), keyEquivalent: "")
+            let title = NSMutableAttributedString(string: chat.title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+            title.append(NSAttributedString(string: "   " + ago.localizedString(for: chat.updated, relativeTo: Date()),
+                attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                             .foregroundColor: NSColor.secondaryLabelColor]))
+            item.attributedTitle = title
+            item.target = self
+            item.representedObject = chat.id
+            item.toolTip = open.contains(chat.id) ? "Open in a tab" : "Resume in a new tab"
+            item.state = open.contains(chat.id) ? .on : .off
+            menu.addItem(item)
+        }
+        historyChats = chats
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: historyButton.bounds.height + 4), in: historyButton)
+    }
+    private var historyChats: [ClaudeChat] = []
+    @objc private func openChatItem(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let chat = historyChats.first(where: { $0.id == id }) else { return }
+        openChat(chat)
     }
 
     func runCommand(_ command: String, title: String?) -> TerminalRecord {
@@ -265,6 +334,7 @@ final class TerminalDeck: NSObject {
             if tab.layout.panes.count == 1 { tab.active.customTabName = name }
             self.refreshTabs()
             self.focus()
+            self.onChange?()
         }
     }
 
@@ -364,6 +434,7 @@ final class TerminalDeck: NSObject {
             tab.layout = tab.layout.replacing(target, with: split)!
             tab.active = active; tab.render(); activate(tab)
         }
+        onChange?()
     }
     @objc private func clickedTab(_ b: NSButton) { if tabs.indices.contains(b.tag) { activate(tabs[b.tag]) } }
     @objc func addClaude() { newTab(.claude) }
@@ -375,6 +446,7 @@ final class TerminalDeck: NSObject {
         let pane = makePane(kind)
         tab.layout = tab.layout.replacing(tab.active, with: .split(vertical: vertical, .leaf(tab.active), .leaf(pane)))!
         tab.active = pane; tab.render(); refreshTabs(); focus()
+        onChange?()
     }
     func cycle(_ delta: Int) {
         guard let selected, let index = tabs.firstIndex(where: { $0 === selected }) else { return }
@@ -422,6 +494,7 @@ final class TerminalDeck: NSObject {
         if tab.active === pane { tab.active = layout.panes[0] }
         tab.layout = layout
         tab.render(); refreshTabs(); focus()
+        onChange?()
     }
 
     private func removeTab(_ tab: TerminalTab) {
@@ -435,6 +508,7 @@ final class TerminalDeck: NSObject {
         } else {
             refreshTabs()
         }
+        onChange?()
     }
     func stop() { for tab in tabs { tab.layout.panes.forEach { $0.session.stop() } } }
 }

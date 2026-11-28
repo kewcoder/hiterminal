@@ -93,6 +93,46 @@ import Darwin
         var binaryRefused = false
         do { _ = try FileDraft(folder: root, path: "binary.dat") } catch { binaryRefused = true }
         try check("Binary files are read-only", binaryRefused)
+
+        let config = temp.appendingPathComponent("claude-config", isDirectory: true)
+        try check("Claude project folders encode every non-alphanumeric character",
+                  ClaudeHistory.encode("/Users/me/my app/hitpay-core_v2") == "-Users-me-my-app-hitpay-core-v2")
+        let chats = ClaudeHistory.folder(for: root, config: config)
+        try fm.createDirectory(at: chats, withIntermediateDirectories: true)
+        func transcript(_ id: String, _ lines: [String], age: TimeInterval) throws {
+            let url = chats.appendingPathComponent(id + ".jsonl")
+            try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url)
+            try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: url.path)
+        }
+        let renamed = "11111111-1111-4111-8111-111111111111", titled = "22222222-2222-4222-8222-222222222222"
+        let prompted = "33333333-3333-4333-8333-333333333333", empty = "44444444-4444-4444-8444-444444444444"
+        try transcript(renamed, [#"{"type":"ai-title","aiTitle":"Generated title"}"#,
+                                 #"{"type":"custom-title","customTitle":"Renamed chat"}"#], age: 300)
+        try transcript(titled, [#"{"type":"user","message":{"role":"user","content":"first prompt"}}"#,
+                                #"{"type":"ai-title","aiTitle":"Older title"}"#,
+                                #"{"type":"ai-title","aiTitle":"Fix the refund rounding\nsecond line"}"#], age: 60)
+        try transcript(prompted, [#"{"type":"user","isMeta":true,"message":{"role":"user","content":"meta"}}"#,
+                                  #"{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
+                                  #"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Add a Pay button\nmore"}]}}"#], age: 10)
+        try transcript(empty, [#"{"type":"permission-mode","permissionMode":"default"}"#], age: 1)
+        try Data("{}\n".utf8).write(to: chats.appendingPathComponent("not-a-session.jsonl"))
+        let listed = ClaudeHistory.chats(for: root, config: config)
+        try check("Chat history lists conversations newest first and skips empty or foreign files",
+                  listed.map(\.id) == [prompted, titled, renamed])
+        try check("A /rename title wins over the generated title", listed.last?.title == "Renamed chat")
+        try check("The latest generated title is used, first line only", listed[1].title == "Fix the refund rounding")
+        try check("Without a title, the first typed prompt names the chat", listed[0].title == "Add a Pay button")
+        try check("History honours its limit", ClaudeHistory.chats(for: root, limit: 1, config: config).map(\.id) == [prompted])
+        try check("A saved session resumes only when its transcript exists",
+                  ClaudeHistory.exists(titled, root: root, config: config)
+                  && !ClaudeHistory.exists("55555555-5555-4555-8555-555555555555", root: root, config: config)
+                  && !ClaudeHistory.exists("../escape", root: root, config: config))
+        let alias = temp.appendingPathComponent("alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: root)
+        try check("A worktree opened through a symlink finds the same history", ClaudeHistory.folder(for: alias, config: config) == chats)
+        let saved = [SavedClaudeTab(session: titled, name: "Refunds")]
+        try check("Saved Claude tabs round-trip through JSON",
+                  try JSONDecoder().decode([SavedClaudeTab].self, from: JSONEncoder().encode(saved)) == saved)
         print("\(checks) core checks passed")
     }
 }

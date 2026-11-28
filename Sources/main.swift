@@ -114,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         command(term, "New Claude Tab", #selector(Workspace.newClaude), "t", target: workspace)
         command(term, "New Shell Tab", #selector(Workspace.newShell), "t", target: workspace)
         term.items.last?.keyEquivalentModifierMask = [.command, .option]
+        command(term, "Claude Chat History…", #selector(Workspace.claudeHistory), "y", target: workspace)
         command(term, "Split Right · Shell", #selector(Workspace.splitRight), "d", target: workspace)
         command(term, "Split Below · Shell", #selector(Workspace.splitBelow), "D", target: workspace)
         term.addItem(.separator())

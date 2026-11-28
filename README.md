@@ -31,13 +31,13 @@ The local shell is available immediately. To use a Claude Code tab, install Clau
 
 Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. Right-click an existing entry and choose **Open in New Window**, or use **File → Open Project in New Window…** to choose a folder. A separate window has its own terminal sessions. Use the toolbar sidebar button to show or hide **Projects**. To remove a sidebar entry, right-click it and choose **Remove from Projects**. Reopen the folder with **+** to add it back and resume its live sessions while the app is open.
 
-Use **CLI**, **Diff**, and **Files** in the left toolbar to switch views. The selected tab is highlighted. Terminals keep running while Files or Diff is open and while you switch worktrees. Quitting the app ends its terminal processes. On restart, the app restores the last project, view, and file selection and starts fresh sessions.
+Use **CLI**, **Diff**, and **Files** in the left toolbar to switch views. The selected tab is highlighted. Terminals keep running while Files or Diff is open and while you switch worktrees. Quitting the app ends its terminal processes. On restart, the app restores the last project, view, and file selection, and reopens each worktree's Claude Code tabs with their conversations (see [Continue Claude Code chats](#continue-claude-code-chats)). Shell tabs start fresh.
 
 ## Use the CLI view
 
 A new worktree starts with a Claude Code tab. Click **+** in the terminal tab bar to add another Claude Code tab, or click the terminal icon to add a shell. Drag either control to a pane edge to create a split. Drag a tab or a pane's dotted handle to a highlighted edge to move the session. Drop it on the tab bar to reorder tabs or turn a pane into its own tab. Press **Esc** to cancel a drag. The active tab has an accent outline. Right-click a Claude Code or shell tab and choose **Rename Tab…** to change its label for the current session.
 
-Click a pane to focus it and show its **Active** indicator. Right-click a tab and choose **Close Tab**, or right-click a split pane’s dotted handle and choose **Close Pane**. Use separate shells for dev servers, tests, and Git commands. After Claude exits, its scrollback stays visible and **Restart Claude** starts a fresh process.
+Click a pane to focus it and show its **Active** indicator. Right-click a tab and choose **Close Tab**, or right-click a split pane’s dotted handle and choose **Close Pane**. Use separate shells for dev servers, tests, and Git commands. After Claude exits, its scrollback stays visible and **Restart Claude** starts it again in the same conversation.
 
 ## Browse and edit Files
 
@@ -48,6 +48,14 @@ The editor supports UTF-8 text files smaller than 8 MiB and preserves file permi
 ## Inspect Working Changes
 
 **Diff** shows staged and unstaged changes relative to HEAD, plus untracked files that Git does not ignore. Use the file picker to jump within the patch or the refresh button to reload it. The view also updates when the filesystem changes or the window becomes active. Large patches have display limits. Review pull requests on GitHub.
+
+## Continue Claude Code chats
+
+Each Claude Code tab runs its own conversation. Hiterminal starts it with `claude --session-id`, remembers the tabs of every worktree, and after you quit and reopen the app it resumes them with `claude --resume`. A tab you close is not reopened, but its conversation stays in the history.
+
+Click the clock button in the terminal tab bar, or choose **Terminal → Claude Chat History…** (⌘Y), to list the worktree's past conversations, newest first. The list reads the transcripts Claude Code keeps in `~/.claude/projects/` (or `$CLAUDE_CONFIG_DIR/projects/`) and names each conversation by its `/rename` title, its generated title, or its first prompt. Choose one to resume it in a new tab; an open conversation is checked and choosing it switches to its tab.
+
+A window opened with **Open in New Window** starts fresh Claude tabs and does not save them. Running `/clear` or `/resume` inside a tab starts or switches to another conversation; the tab still reopens the conversation it started with, and the others stay in the history.
 
 ## Connect Claude Code to Chrome
 
@@ -65,6 +73,7 @@ Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to c
 | Close the active terminal | ⌘W |
 | Toggle Diff | ⌘1 |
 | Toggle Files | ⌘2 |
+| Claude chat history | ⌘Y |
 | Save the current file | ⌘S |
 
 ## Use Hiterminal tools from Claude Code

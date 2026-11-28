@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
-mkdir -p build/module-cache "$temp/alpha" "$temp/beta"
-xcrun swiftc -swift-version 5 -module-cache-path build/module-cache Sources/Git.swift Sources/FileDraft.swift Sources/FileListing.swift Tests/CoreChecks.swift -o "$temp/core"
+mkdir -p build/module-cache "$temp/alpha" "$temp/beta" "$temp/gamma"
+xcrun swiftc -swift-version 5 -module-cache-path build/module-cache Sources/Git.swift Sources/FileDraft.swift Sources/FileListing.swift Sources/ClaudeHistory.swift Tests/CoreChecks.swift -o "$temp/core"
 "$temp/core"
 xcrun clang -Wall Sources/PTY.c Tests/pty.c -o "$temp/pty"
 cat > "$temp/claude-fixture" <<'FIXTURE'
@@ -12,8 +12,8 @@ cat > "$temp/claude-fixture" <<'FIXTURE'
 test -t 0 && test -t 1 || exit 99
 test -z "${NO_COLOR+x}" && test "$TERM" = xterm-256color && test "$COLORTERM" = truecolor || exit 98
 IFS= read -r word
-printf '%s|%s|%s|%s\n' "$(basename "$PWD")" "$1" "$word" "$(stty size)"
+printf '%s|%s|%s|%s\n' "$(basename "$PWD")" "$*" "$word" "$(stty size)"
 exit 7
 FIXTURE
 chmod 755 "$temp/claude-fixture"
-NO_COLOR=1 "$temp/pty" "$temp/claude-fixture" "$temp/alpha" "$temp/beta"
+NO_COLOR=1 "$temp/pty" "$temp/claude-fixture" "$temp/alpha" "$temp/beta" "$temp/gamma"
