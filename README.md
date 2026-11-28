@@ -4,11 +4,11 @@ A macOS workspace for Git repositories and worktrees. Run Claude Code or shell s
 
 [Landing page and visual usage guide](https://hit-workspace.lucentpigeon4.chatgpt.site) (private preview)
 
-## Install
+## Build from source
 
-The [v0.1.0 release](https://github.com/kewcoder/hit-workspace/releases/tag/v0.1.0) includes an Apple Silicon build for macOS 13 and later. Download the ZIP, extract it, and move **Hit Workspace.app** to **Applications**. The release is ad hoc signed.
+Hit Workspace is distributed as source code for developers. Building locally requires macOS 13 or later.
 
-To build from source, install the Xcode Command Line Tools if needed:
+Install the Xcode Command Line Tools if needed:
 
 ```sh
 xcode-select --install
