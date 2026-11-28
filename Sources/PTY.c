@@ -33,7 +33,7 @@ pid_t cw_start(const char *executable, const char *folder, unsigned short cols, 
                  home ? home : "", home ? home : "", path ? path : "/usr/bin:/bin:/usr/sbin:/sbin") < 0 ||
         asprintf(&pwd, "PWD=%s", folder) < 0) { free(search); free(env); return -1; }
     env[n++] = search; env[n++] = pwd; env[n++] = "TERM=xterm-256color";
-    env[n++] = "COLORTERM=truecolor"; env[n++] = "TERM_PROGRAM=HitWorkspace";
+    env[n++] = "COLORTERM=truecolor"; env[n++] = "TERM_PROGRAM=Hiterminal";
     struct winsize size = {.ws_col=cols, .ws_row=rows};
     char *const args[] = {(char *)executable, shell_mode ? "-l" : "--chrome", NULL};
     pid_t pid = forkpty(master, NULL, NULL, &size);

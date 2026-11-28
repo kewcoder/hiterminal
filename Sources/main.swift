@@ -62,9 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let item = menu.addItem(withTitle: name, action: action, keyEquivalent: key); item.target = target
             if target is Workspace { workspaceCommands.append(item) }
         }
-        let app = menu("Hit Workspace")
-        command(app, "About Hit Workspace", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
-        app.addItem(.separator()); command(app, "Quit Hit Workspace", #selector(NSApplication.terminate(_:)), "q")
+        let app = menu("Hiterminal")
+        command(app, "About Hiterminal", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        app.addItem(.separator()); command(app, "Quit Hiterminal", #selector(NSApplication.terminate(_:)), "q")
         let file = menu("File")
         command(file, "Open Project…", #selector(Workspace.openPanel), "o", target: workspace)
         command(file, "Open Project in New Window…", #selector(Workspace.openNewWindowPanel), target: workspace)

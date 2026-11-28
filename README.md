@@ -1,4 +1,4 @@
-# Hit Workspace
+# Hiterminal
 
 A macOS workspace for Git repositories and worktrees. Run Claude Code or shell sessions in tabs and split panes, edit local files, and inspect working changes from one window.
 
@@ -6,7 +6,7 @@ A macOS workspace for Git repositories and worktrees. Run Claude Code or shell s
 
 ## Build from source
 
-Hit Workspace is distributed as source code for developers. Building locally requires macOS 13 or later.
+Hiterminal is distributed as source code for developers. Building locally requires macOS 13 or later.
 
 Install the Xcode Command Line Tools if needed:
 
@@ -17,15 +17,15 @@ xcode-select --install
 Then clone, build, and open the app:
 
 ```sh
-git clone https://github.com/kewcoder/hit-workspace.git
-cd hit-workspace
+git clone https://github.com/kewcoder/hiterminal.git
+cd hiterminal
 ./build.sh
-open "build/Hit Workspace.app"
+open "build/Hiterminal.app"
 ```
 
 The build targets the architecture of the Mac running the script and signs the app locally. You can drag the resulting app from `build` to **Applications**.
 
-The local shell is available immediately. To use a Claude Code tab, install Claude Code separately and sign in. If Hit Workspace cannot find the CLI, click **Choose executable…** in the terminal pane.
+The local shell is available immediately. To use a Claude Code tab, install Claude Code separately and sign in. If Hiterminal cannot find the CLI, click **Choose executable…** in the terminal pane.
 
 ## Work with projects
 
@@ -51,7 +51,7 @@ The editor supports UTF-8 text files smaller than 8 MiB and preserves file permi
 
 ## Connect Claude Code to Chrome
 
-Hit Workspace starts Claude Code with `--chrome`. Run `/chrome` in the session to connect the official extension in your external Chrome browser. Claude Code handles sign-in and approvals. [Claude in Chrome documentation](https://code.claude.com/docs/en/chrome)
+Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to connect the official extension in your external Chrome browser. Claude Code handles sign-in and approvals. [Claude in Chrome documentation](https://code.claude.com/docs/en/chrome)
 
 ## Keyboard shortcuts
 
@@ -78,4 +78,4 @@ cat build/WindowChecks.log
 
 Window tests require a macOS desktop session. They use a temporary repository, a fixture CLI process, and separate preferences.
 
-Hit Workspace uses AppKit, WebKit, the macOS PTY, and local Git. See the [bundled xterm.js license](Terminal/LICENSE-xterm.txt).
+Hiterminal uses AppKit, WebKit, the macOS PTY, and local Git. See the [bundled xterm.js license](Terminal/LICENSE-xterm.txt).

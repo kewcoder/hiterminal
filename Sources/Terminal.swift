@@ -18,7 +18,7 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     private var master: Int32 = -1, pid: pid_t = -1
     private var cols: UInt16 = 90, rows: UInt16 = 30
     private var source: DispatchSourceRead?
-    private let inputQueue = DispatchQueue(label: "HitWorkspace.terminal.input")
+    private let inputQueue = DispatchQueue(label: "Hiterminal.terminal.input")
     private var pending = Data(), sending = false
     private var suspended = false
     private var processExit: Int32?

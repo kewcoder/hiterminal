@@ -29,7 +29,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var saved: [Preferences] = []
     private var current: Worktree?
     private var watcher: ChangeWatch?
-    private let gitQueue = DispatchQueue(label: "HitWorkspace.git", qos: .userInitiated)
+    private let gitQueue = DispatchQueue(label: "Hiterminal.git", qos: .userInitiated)
     private var pending: DispatchWorkItem?, request = 0
     private var busy = false, queued = false
     private let projects = NSTableView()
@@ -54,7 +54,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     init(separate: Bool = false) {
         self.separate = separate
         super.init()
-        window.title = "Hit Workspace"; window.titleVisibility = separate ? .visible : .hidden
+        window.title = "Hiterminal"; window.titleVisibility = separate ? .visible : .hidden
         window.isRestorable = false; window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 440)
         if !separate { window.setFrameAutosaveName("ClaudeWorkspace.Main") }
@@ -136,7 +136,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let symbol = NSImageView(image: NSImage(systemSymbolName: "terminal", accessibilityDescription: nil)!)
         symbol.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 44, weight: .light)
         symbol.contentTintColor = accent
-        let title = label("Hit Workspace", size: 32, weight: .semibold, color: .white)
+        let title = label("Hiterminal", size: 32, weight: .semibold, color: .white)
         let subtitle = label("Open a Git worktree to start Claude Code.", size: 15, color: .lightGray)
         let open = button("Open Project…", "folder", target: self, action: #selector(openPanel))
         open.controlSize = .large
@@ -186,7 +186,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
         for other in states.values { other.deck?.content.isHidden = other !== state }
         watcher = ChangeWatch(paths: repo.watchPaths) { [weak self] in self?.scheduleRefresh() }
-        window.title = "\(repo.root.lastPathComponent) — Hit Workspace"
+        window.title = "\(repo.root.lastPathComponent) — Hiterminal"
         window.representedURL = repo.root
         refreshSidebar(); redraw(); persist(); scheduleRefresh(immediate: true)
         visibleDeck?.focus()
