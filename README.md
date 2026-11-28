@@ -2,6 +2,8 @@
 
 A macOS workspace for Git repositories and worktrees. Run Claude Code or shell sessions in tabs and split panes, edit local files, and inspect working changes from one window.
 
+[Landing page and visual usage guide](https://hit-workspace.lucentpigeon4.chatgpt.site) (private preview)
+
 ## Install
 
 The [v0.1.0 release](https://github.com/kewcoder/hit-workspace/releases/tag/v0.1.0) includes an Apple Silicon build for macOS 13 and later. Download the ZIP, extract it, and move **Hit Workspace.app** to **Applications**. The release is ad hoc signed.
