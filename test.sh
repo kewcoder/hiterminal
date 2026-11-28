@@ -11,6 +11,7 @@ cat > "$temp/claude-fixture" <<'FIXTURE'
 #!/bin/sh
 test -t 0 && test -t 1 || exit 99
 test -z "${NO_COLOR+x}" && test "$TERM" = xterm-256color && test "$COLORTERM" = truecolor || exit 98
+case ":$PATH:" in *":$HOME/Library/Application Support/io.yerd.Yerd/bin:"*) ;; *) exit 97 ;; esac
 IFS= read -r word
 printf '%s|%s|%s|%s\n' "$(basename "$PWD")" "$*" "$word" "$(stty size)"
 exit 7

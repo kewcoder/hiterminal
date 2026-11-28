@@ -29,8 +29,9 @@ static pid_t start_pty(const char *executable, const char *folder, unsigned shor
     }
     const char *home = getenv("HOME"), *path = getenv("PATH");
     char *search = NULL, *pwd = NULL;
-    if (asprintf(&search, "PATH=%s/.local/bin:%s/.bun/bin:/opt/homebrew/bin:/usr/local/bin:%s",
-                 home ? home : "", home ? home : "", path ? path : "/usr/bin:/bin:/usr/sbin:/sbin") < 0 ||
+    // Yerd's shims (php, composer) come first, as its PATH block in a shell profile would put them.
+    if (asprintf(&search, "PATH=%s/Library/Application Support/io.yerd.Yerd/bin:%s/.local/bin:%s/.bun/bin:/opt/homebrew/bin:/usr/local/bin:%s",
+                 home ? home : "", home ? home : "", home ? home : "", path ? path : "/usr/bin:/bin:/usr/sbin:/sbin") < 0 ||
         asprintf(&pwd, "PWD=%s", folder) < 0) { free(search); free(env); return -1; }
     env[n++] = search; env[n++] = pwd; env[n++] = "TERM=xterm-256color";
     env[n++] = "COLORTERM=truecolor"; env[n++] = "TERM_PROGRAM=Hiterminal";

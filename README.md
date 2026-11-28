@@ -25,6 +25,8 @@ open "build/Hiterminal.app"
 
 The build targets the architecture of the Mac running the script and signs the app locally. You can drag the resulting app from `build` to **Applications**.
 
+Terminals and Claude Code start with Yerd's `php` and `composer` shims, `~/.local/bin`, `~/.bun/bin` and Homebrew on `PATH`, so tools such as a Laravel MCP server find PHP without a shell profile.
+
 The local shell is available immediately. To use a Claude Code tab, install Claude Code separately and sign in. If Hiterminal cannot find the CLI, click **Choose executable…** in the terminal pane.
 
 ## Update
