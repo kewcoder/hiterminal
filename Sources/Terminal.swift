@@ -9,6 +9,10 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     let kind: TerminalKind
     var onFocus: (() -> Void)?
     let root: URL
+    let command: String?
+    let id = UUID()
+    private var commandOutput = Data()
+    private var transcriptTruncated = false
     var status = "Starting terminal…" { didSet { onStatus?() } }
     var onStatus: (() -> Void)?
     private(set) var exited = false
@@ -24,9 +28,10 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     private var processExit: Int32?
     private var endedOutput = false
 
-    init(root: URL, kind: TerminalKind) {
+    init(root: URL, kind: TerminalKind, command: String? = nil) {
         self.kind = kind
         self.root = root
+        self.command = command
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         view = WKWebView(frame: .zero, configuration: config)
@@ -52,15 +57,20 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     func start() {
         guard ready, pid < 0, source == nil else { return }
         exited = false
+        processExit = nil
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         let loginShell = shell.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: shell) ? shell : "/bin/zsh"
         guard let file = (kind == .shell ? loginShell : Self.executable()) else {
             needsExecutable = true; status = "Claude Code executable not found"; return
         }
         needsExecutable = false
-        pid = cw_start(file, root.path, cols, rows, kind == .shell ? 1 : 0, &master)
+        if let command {
+            pid = cw_start_command(file, root.path, cols, rows, command, &master)
+        } else {
+            pid = cw_start(file, root.path, cols, rows, kind == .shell ? 1 : 0, &master)
+        }
         guard pid > 0 else { exited = true; status = "Could not start the terminal"; return }
-        processExit = nil; endedOutput = false
+        endedOutput = false
         let child = pid, fd = master
         let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         source = reader
@@ -69,7 +79,16 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
             guard let self else { return }
             let n = read(fd, &block, block.count)
             if n > 0 {
-                self.pending.append(contentsOf: block.prefix(n))
+                let bytes = block.prefix(n)
+                if self.command != nil {
+                    self.commandOutput.append(contentsOf: bytes)
+                    let excess = self.commandOutput.count - 64 * 1024
+                    if excess > 0 {
+                        self.commandOutput.removeFirst(excess)
+                        self.transcriptTruncated = true
+                    }
+                }
+                self.pending.append(contentsOf: bytes)
                 if self.pending.count >= 256 * 1024 && !self.suspended {
                     self.source?.suspend(); self.suspended = true
                 }
@@ -174,6 +193,26 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         status = "Could not load the terminal · \(error.localizedDescription)"
+    }
+
+    func commandSnapshot(tabName: String, tailLines: Int? = nil) -> TerminalRecord {
+        var output: String?
+        var truncated = transcriptTruncated
+        if let tailLines {
+            let text = String(decoding: commandOutput, as: UTF8.self)
+                .replacingOccurrences(of: #"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]"#,
+                                      with: "", options: .regularExpression)
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            let body = text.hasSuffix("\n") ? text.dropLast() : text[...]
+            let lines = body.split(separator: "\n", omittingEmptySubsequences: false)
+            truncated = truncated || lines.count > tailLines
+            output = lines.suffix(tailLines).joined(separator: "\n")
+        }
+        let phase = exited ? (processExit == nil ? "failed" : "exited") : running ? "running" : "starting"
+        return TerminalRecord(id: id, title: tabName, command: command ?? "", worktree: root.path,
+                              status: phase, exitCode: exited ? processExit : nil, output: output,
+                              truncated: tailLines == nil ? nil : truncated)
     }
 
     var running: Bool { pid > 0 && processExit == nil }

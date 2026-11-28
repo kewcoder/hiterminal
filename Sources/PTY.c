@@ -13,7 +13,7 @@
 
 extern char **environ;
 
-pid_t cw_start(const char *executable, const char *folder, unsigned short cols, unsigned short rows, int shell_mode, int *master) {
+static pid_t start_pty(const char *executable, const char *folder, unsigned short cols, unsigned short rows, int shell_mode, const char *command, int *master) {
     // Prepare all allocated data before fork. The GUI process is multithreaded.
     size_t count = 0;
     while (environ[count]) count++;
@@ -35,7 +35,7 @@ pid_t cw_start(const char *executable, const char *folder, unsigned short cols, 
     env[n++] = search; env[n++] = pwd; env[n++] = "TERM=xterm-256color";
     env[n++] = "COLORTERM=truecolor"; env[n++] = "TERM_PROGRAM=Hiterminal";
     struct winsize size = {.ws_col=cols, .ws_row=rows};
-    char *const args[] = {(char *)executable, shell_mode ? "-l" : "--chrome", NULL};
+    char *const args[] = {(char *)executable, command ? "-lc" : shell_mode ? "-l" : "--chrome", (char *)command, NULL};
     pid_t pid = forkpty(master, NULL, NULL, &size);
     if (pid == 0) {
         sigset_t mask;
@@ -52,6 +52,14 @@ pid_t cw_start(const char *executable, const char *folder, unsigned short cols, 
     }
     free(search); free(pwd); free(env);
     return pid;
+}
+
+pid_t cw_start(const char *executable, const char *folder, unsigned short cols, unsigned short rows, int shell_mode, int *master) {
+    return start_pty(executable, folder, cols, rows, shell_mode, NULL, master);
+}
+
+pid_t cw_start_command(const char *executable, const char *folder, unsigned short cols, unsigned short rows, const char *command, int *master) {
+    return start_pty(executable, folder, cols, rows, 1, command, master);
 }
 
 void cw_resize(int master, unsigned short cols, unsigned short rows) {

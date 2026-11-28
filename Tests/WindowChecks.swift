@@ -125,8 +125,21 @@ import WebKit
         guard let claudeTab = visible(TerminalDragButton.self).first(where: { $0.title == "Claude Code 1" }) else {
             throw WorkspaceError("Claude tab is missing")
         }
+        guard let renameClaude = claudeTab.menu?.items.first, let renameClaudeAction = renameClaude.action else {
+            throw WorkspaceError("Missing Claude tab rename action")
+        }
+        _ = NSApp.sendAction(renameClaudeAction, to: renameClaude.target, from: renameClaude)
+        guard let renameSheet = workspace.window.attachedSheet,
+              let nameField = children(NSTextField.self, in: renameSheet.contentView!).first(where: {
+                  $0.accessibilityLabel() == "Tab name"
+              }) else { throw WorkspaceError("Missing Claude tab rename sheet") }
+        nameField.stringValue = "Planning session"
+        workspace.window.endSheet(renameSheet, returnCode: .alertFirstButtonReturn)
+        try await wait { self.visible(TerminalDragButton.self).contains { $0.title == "Planning session" } }
+        workspace.window.contentView?.layoutSubtreeIfNeeded()
+        let planningTab = visible(TerminalDragButton.self).first { $0.title == "Planning session" }!
         let shellEdge = shell.convert(NSPoint(x: 8, y: shell.bounds.midY), to: nil)
-        try drag(claudeTab, to: shellEdge)
+        try drag(planningTab, to: shellEdge)
         try await wait { self.visible(WKWebView.self).count == 2 }
         try check(first.convert(first.bounds, to: nil).midX < shell.convert(shell.bounds, to: nil).midX,
                   "Dragging a tab to the left edge moves its live terminal into a left split")
@@ -140,7 +153,8 @@ import WebKit
         try await wait { self.visible(WKWebView.self).count == 1 && self.visible(WKWebView.self).first === first }
         try await send("after-drag\r", to: first)
         try await wait { await self.screen(first).contains("Reply=after-drag") }
-        try check(true, "Dragging a pane back to the bar creates a tab and preserves the running process")
+        try check(visible(TerminalDragButton.self).contains { $0.title == "Planning session" && $0.state == .on },
+                  "Dragging a renamed terminal into a split and back preserves its name and session")
         workspace.nextTab()
         try await wait { self.visible(WKWebView.self).first === shell }
         workspace.splitRight()
@@ -172,6 +186,24 @@ import WebKit
         } }
         try check(visible(WKWebView.self).contains { $0 === shell },
                   "Renaming a selected split tab preserves the running terminal")
+        guard let split = visible(NSSplitView.self).first(where: { $0.isVertical }),
+              let development = visible(TerminalDragButton.self).first(where: { $0.title.hasPrefix("Development shell") }),
+              let planning = visible(TerminalDragButton.self).first(where: { $0.title == "Planning session" })
+        else { throw WorkspaceError("Missing split or reorderable tabs") }
+        split.setPosition(split.bounds.width * 0.37, ofDividerAt: 0)
+        workspace.window.contentView?.layoutSubtreeIfNeeded()
+        let shellWidth = shell.frame.width
+        try drag(development, to: planning.convert(NSPoint(x: 3, y: planning.bounds.midY), to: nil))
+        workspace.window.contentView?.layoutSubtreeIfNeeded()
+        try check(visible(NSSplitView.self).contains { $0 === split } && abs(shell.frame.width - shellWidth) < 1,
+                  "Reordering a terminal tab preserves its resized split")
+        guard let movedDevelopment = visible(TerminalDragButton.self).first(where: { $0.title.hasPrefix("Development shell") }),
+              let trailingPlanning = visible(TerminalDragButton.self).first(where: { $0.title == "Planning session" })
+        else { throw WorkspaceError("Tabs missing after reorder") }
+        try check(movedDevelopment.convert(.zero, to: nil).x < trailingPlanning.convert(.zero, to: nil).x,
+                  "Dropping a tab before its neighbor changes the tab order")
+        try drag(movedDevelopment, to: trailingPlanning.convert(
+            NSPoint(x: trailingPlanning.bounds.maxX - 3, y: trailingPlanning.bounds.midY), to: nil))
         workspace.open(other)
         try await wait { self.visible(WKWebView.self).count == 1 }
         guard let projects = visible(NSTableView.self).first(where: {
@@ -208,6 +240,24 @@ import WebKit
         detached.window.performClose(nil)
         try check(workspace.window.isVisible && visible(WKWebView.self).first === first,
                   "Closing a separate window leaves the original workspace running")
+        guard let remove = projects.menu?.items.first(where: { $0.title == "Remove from Projects" }),
+              let removeAction = remove.action else { throw WorkspaceError("Missing project removal action") }
+        _ = NSApp.sendAction(removeAction, to: remove.target, from: remove)
+        try check(projects.numberOfRows == 1 && projects.selectedRow == 0 && FileManager.default.fileExists(atPath: root.path),
+                  "Removing the active project selects the next project and keeps the Git folder")
+        workspace.open(root)
+        try waitForRestoredProject()
+        _ = NSApp.sendAction(removeAction, to: remove.target, from: remove)
+        _ = NSApp.sendAction(removeAction, to: remove.target, from: remove)
+        try check(projects.numberOfRows == 0 && visible(WKWebView.self).isEmpty,
+                  "Removing the last project returns to the welcome view")
+        workspace.open(root)
+        try waitForRestoredProject()
+
+        func waitForRestoredProject() throws {
+            try check(visible(WKWebView.self).first === first,
+                      "Reopening a removed project restores its original terminal")
+        }
         guard let toolbar = workspace.window.toolbar,
               let leadingControls = toolbar.items.first?.view,
               let tabs = children(NSSegmentedControl.self, in: leadingControls).first,
@@ -265,9 +315,42 @@ import WebKit
         let (html, response) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/index.html")!)
         try check((response as? HTTPURLResponse)?.statusCode == 200 && html == Data("Hello from Studio\n".utf8),
                   "Shell dev server serves the edited page over loopback")
+        let repo = try GitRepository(folder: root)
+        guard let command = workspace.runTerminalCommand("printf 'MCP_VISIBLE\\n'; exit 7", title: "MCP fixture", in: repo) else {
+            throw WorkspaceError("MCP command did not create a terminal")
+        }
+        try await wait {
+            self.workspace.commandRecords(at: repo.root, id: command.id, tailLines: 1).first?.exitCode == 7
+        }
+        let record = workspace.commandRecords(at: repo.root, id: command.id, tailLines: 1).first
+        try check(record?.output == "MCP_VISIBLE" && record?.status == "exited",
+                  "MCP command reports the output and exit status of its PTY")
+        guard let commandView = visible(WKWebView.self).first else { throw WorkspaceError("Missing command tab") }
+        try await wait { await self.screen(commandView).contains("MCP_VISIBLE") }
+        try check(visible(TerminalDragButton.self).contains { $0.title == "MCP fixture" && $0.state == .on },
+                  "MCP command output appears in the selected tab")
+        workspace.previousTab()
         workspace.previousTab()
         try await send("finish\r", to: first)
         try await wait { self.visible(NSButton.self).contains { $0.title == "Restart Claude" } }
         try check(await screen(first).contains("SESSION_FINISHED"), "Exited CLI keeps scrollback and shows Restart Claude")
+        try check(visible(NSButton.self).allSatisfy { $0.accessibilityLabel() != "Close terminal" },
+                  "Pane footers have no close button")
+        guard let testTab = visible(TerminalDragButton.self).first(where: { $0.title == "MCP fixture" }),
+              let closeTab = testTab.menu?.items.first(where: { $0.title == "Close Tab" }),
+              let closeAction = closeTab.action else { throw WorkspaceError("Missing tab close action") }
+        _ = NSApp.sendAction(closeAction, to: closeTab.target, from: closeTab)
+        try check(!visible(TerminalDragButton.self).contains { $0.title == "MCP fixture" } &&
+                  visible(WKWebView.self).first === first,
+                  "Closing an inactive tab from its context menu preserves the selected tab")
+        guard let splitTab = visible(TerminalDragButton.self).first(where: { $0.title.hasPrefix("Development shell") }),
+              let closeSplit = splitTab.menu?.items.first(where: { $0.title == "Close Tab" }),
+              let closeSplitAction = closeSplit.action else { throw WorkspaceError("Missing split tab close action") }
+        _ = NSApp.sendAction(closeSplitAction, to: closeSplit.target, from: closeSplit)
+        guard let confirmation = workspace.window.attachedSheet else { throw WorkspaceError("Missing confirmation for running sessions") }
+        workspace.window.endSheet(confirmation, returnCode: .alertSecondButtonReturn)
+        try await wait { !self.visible(TerminalDragButton.self).contains { $0.title.hasPrefix("Development shell") } }
+        try check(visible(WKWebView.self).first === first, "Closing a split tab leaves the other terminal tab open")
+
     }
 }

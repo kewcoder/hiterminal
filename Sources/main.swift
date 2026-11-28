@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var separateWindows: [URL: Workspace] = [:]
     private var workspaceCommands: [NSMenuItem] = []
     private weak var activeWorkspace: Workspace?
+    private var terminalIPC: TerminalIPC?
 
     private func bind(_ target: Workspace) {
         target.openInNewWindow = { [weak self, weak target] folder in
@@ -46,6 +47,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.beginSheetModal(for: source.window)
         }
     }
+    private func handleTerminalRequest(_ request: TerminalRequest, repo: GitRepository) -> TerminalResponse {
+        do {
+            let workspaces = [workspace!] + Array(separateWindows.values)
+            switch request.action {
+            case "run_in_terminal":
+                try TerminalMCP.validateCommand(request.command, title: request.title)
+                guard let command = request.command else { throw WorkspaceError("Missing terminal command.") }
+                let target = separateWindows[repo.root] ?? workspace!
+                let title = request.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let record = target.runTerminalCommand(command, title: title?.isEmpty == false ? title : nil, in: repo) else {
+                    throw WorkspaceError("Could not open a terminal for this worktree.")
+                }
+                return TerminalResponse(terminals: [record])
+            case "list_terminals":
+                return TerminalResponse(terminals: workspaces.flatMap { $0.commandRecords(at: repo.root) })
+            case "read_terminal":
+                guard let id = request.id, let tail = request.tailLines, (1...500).contains(tail),
+                      let record = workspaces.lazy.compactMap({
+                          $0.commandRecords(at: repo.root, id: id, tailLines: tail).first
+                      }).first else {
+                    throw WorkspaceError("No matching open terminal in this worktree.")
+                }
+                return TerminalResponse(terminals: [record])
+            default:
+                throw WorkspaceError("Unknown terminal action.")
+            }
+        } catch {
+            return TerminalResponse(error: error.localizedDescription)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         workspace = Workspace()
         bind(workspace)
@@ -96,6 +128,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let explicit = args.firstIndex(of: "--project").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
         workspace.present(restore: explicit == nil)
         if let explicit { workspace.open(URL(fileURLWithPath: explicit)) }
+        do {
+            terminalIPC = try TerminalIPC { [weak self] request, repo in
+                self?.handleTerminalRequest(request, repo: repo) ?? TerminalResponse(error: "Hiterminal is closing.")
+            }
+        } catch {
+            NSLog("Hiterminal MCP: %@", error.localizedDescription)
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -114,6 +153,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workspace?.shutdown(); separateWindows.values.forEach { $0.shutdown() }
     }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+}
+
+if CommandLine.arguments.dropFirst().first == "mcp" {
+    TerminalMCP.serve()
+    exit(0)
 }
 
 let application = NSApplication.shared

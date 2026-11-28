@@ -33,6 +33,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var pending: DispatchWorkItem?, request = 0
     private var busy = false, queued = false
     private let projects = NSTableView()
+    private var refreshingProjects = false
     private let separate: Bool
     private var sidebar: NSView?
     private var sidebarButton: NSButton?
@@ -172,17 +173,17 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
     }
 
-    func open(_ repo: GitRepository) {
+    func open(_ repo: GitRepository, startWithClaude: Bool = true) {
         let path = repo.root.path
         if states[path] == nil {
             let prefs = saved.first { $0.path == path } ?? Preferences(path: path)
             let state = Worktree(repo, prefs); states[path] = state
-            if !saved.contains(where: { $0.path == path }) { saved.append(prefs) }
         }
         current = states[path]
         guard let state = current else { return }
+        if !saved.contains(where: { $0.path == path }) { saved.append(state.prefs) }
         if state.deck == nil {
-            let deck = TerminalDeck(root: repo.root); state.deck = deck; pin(deck.content, in: terminalPage)
+            let deck = TerminalDeck(root: repo.root, startWithClaude: startWithClaude); state.deck = deck; pin(deck.content, in: terminalPage)
         }
         for other in states.values { other.deck?.content.isHidden = other !== state }
         watcher = ChangeWatch(paths: repo.watchPaths) { [weak self] in self?.scheduleRefresh() }
@@ -190,6 +191,17 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         window.representedURL = repo.root
         refreshSidebar(); redraw(); persist(); scheduleRefresh(immediate: true)
         visibleDeck?.focus()
+    }
+
+    func runTerminalCommand(_ command: String, title: String?, in repo: GitRepository) -> TerminalRecord? {
+        if current?.repo.root != repo.root { open(repo, startWithClaude: false) }
+        showPanel(.terminal)
+        present(restore: false)
+        return current?.deck?.runCommand(command, title: title)
+    }
+
+    func commandRecords(at root: URL, id: UUID? = nil, tailLines: Int? = nil) -> [TerminalRecord] {
+        states[root.path]?.deck?.commandRecords(id: id, tailLines: tailLines) ?? []
     }
 
     func rememberProject(_ url: URL) {
@@ -246,6 +258,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let openWindow = NSMenuItem(title: "Open in New Window", action: #selector(openSelectedInNewWindow), keyEquivalent: "")
         openWindow.target = self
         projectMenu.addItem(openWindow)
+        projectMenu.addItem(.separator())
+        let remove = NSMenuItem(title: "Remove from Projects", action: #selector(removeSelectedProject), keyEquivalent: "")
+        remove.target = self
+        projectMenu.addItem(remove)
         projects.menu = projectMenu
         projects.setAccessibilityLabel("Projects and worktrees")
 
@@ -263,14 +279,44 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         return sidebar
     }
 
-    @objc private func openSelectedInNewWindow() {
+    private var contextProjectRow: Int? {
         let row = projects.clickedRow >= 0 ? projects.clickedRow : projects.selectedRow
-        guard saved.indices.contains(row) else { return }
+        return saved.indices.contains(row) ? row : nil
+    }
+
+    @objc private func openSelectedInNewWindow() {
+        guard let row = contextProjectRow else { return }
         openInNewWindow?(URL(fileURLWithPath: saved[row].path))
+    }
+
+    @objc private func removeSelectedProject() {
+        guard let row = contextProjectRow else { return }
+        let removed = saved.remove(at: row)
+        if removed.path == current?.repo.root.path {
+            current?.deck?.content.isHidden = true
+            current = nil
+            if !saved.isEmpty {
+                let next = saved[min(row, saved.count - 1)]
+                if let repo = states[next.path]?.repo ?? (try? GitRepository(folder: URL(fileURLWithPath: next.path))) {
+                    open(repo)
+                    return
+                }
+            }
+            watcher = nil
+            pending?.cancel()
+            request += 1
+            window.title = "Hiterminal"
+            window.representedURL = nil
+            redraw()
+        }
+        persist()
+        refreshSidebar()
     }
 
     private func refreshSidebar() {
         guard !separate else { return }
+        refreshingProjects = true
+        defer { refreshingProjects = false }
         projects.reloadData()
         if let path = current?.repo.root.path, let row = saved.firstIndex(where: { $0.path == path }) {
             projects.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -300,7 +346,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         let row = projects.selectedRow
-        guard saved.indices.contains(row), saved[row].path != current?.repo.root.path else { return }
+        guard !refreshingProjects, saved.indices.contains(row), saved[row].path != current?.repo.root.path else { return }
         open(URL(fileURLWithPath: saved[row].path))
     }
 

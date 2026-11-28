@@ -29,7 +29,7 @@ The local shell is available immediately. To use a Claude Code tab, install Clau
 
 ## Work with projects
 
-Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. Right-click an existing entry and choose **Open in New Window**, or use **File → Open Project in New Window…** to choose a folder. A separate window has its own terminal sessions. Use the toolbar sidebar button to show or hide **Projects**.
+Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. Right-click an existing entry and choose **Open in New Window**, or use **File → Open Project in New Window…** to choose a folder. A separate window has its own terminal sessions. Use the toolbar sidebar button to show or hide **Projects**. To remove a sidebar entry, right-click it and choose **Remove from Projects**. Reopen the folder with **+** to add it back and resume its live sessions while the app is open.
 
 Use **CLI**, **Diff**, and **Files** in the left toolbar to switch views. The selected tab is highlighted. Terminals keep running while Files or Diff is open and while you switch worktrees. Quitting the app ends its terminal processes. On restart, the app restores the last project, view, and file selection and starts fresh sessions.
 
@@ -37,7 +37,7 @@ Use **CLI**, **Diff**, and **Files** in the left toolbar to switch views. The se
 
 A new worktree starts with a Claude Code tab. Click **+** in the terminal tab bar to add another Claude Code tab, or click the terminal icon to add a shell. Drag either control to a pane edge to create a split. Drag a tab or a pane's dotted handle to a highlighted edge to move the session. Drop it on the tab bar to reorder tabs or turn a pane into its own tab. Press **Esc** to cancel a drag. The active tab has an accent outline. Right-click a Claude Code or shell tab and choose **Rename Tab…** to change its label for the current session.
 
-Click a pane to focus it and show its **Active** indicator. Click **×** to close the pane. Use separate shells for dev servers, tests, and Git commands. After Claude exits, its scrollback stays visible and **Restart Claude** starts a fresh process.
+Click a pane to focus it and show its **Active** indicator. Right-click a tab and choose **Close Tab**, or right-click a split pane’s dotted handle and choose **Close Pane**. Use separate shells for dev servers, tests, and Git commands. After Claude exits, its scrollback stays visible and **Restart Claude** starts a fresh process.
 
 ## Browse and edit Files
 
@@ -66,6 +66,29 @@ Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to c
 | Toggle Diff | ⌘1 |
 | Toggle Files | ⌘2 |
 | Save the current file | ⌘S |
+
+## Use Hiterminal tools from Claude Code
+
+Build and open the current Hiterminal app. From the Git worktree where you use Claude Code, register the local MCP server:
+
+```sh
+claude mcp add --scope local --transport stdio hiterminal -- \
+  "/Applications/Hiterminal.app/Contents/MacOS/hiterminal" mcp
+```
+
+For a build you launch from the source tree, substitute the absolute path to that app's executable. Start a new Claude Code session, check `/mcp`, then try “Run `npm run dev` in a visible Hiterminal terminal.”
+
+| Tool | Behavior |
+| --- | --- |
+| `run_in_terminal` | Starts a command in a visible shell tab at the worktree root and returns a terminal ID immediately. |
+| `list_terminals` | Lists open command terminals created by MCP in the same worktree, with status and any exit code. |
+| `read_terminal` | Reads recent output from a command terminal by ID, up to 500 lines and a 64 KiB retained transcript. |
+
+Commands run under your local account using the app's normal shell. Claude Code manages tool approval. The MCP server uses stdio and a local, same-user macOS socket. Closing Claude Code leaves command terminals running in Hiterminal. Close the tab or use Ctrl+C in the pane to stop a running command.
+
+To make the workflow explicit for Claude, add this to your project's `CLAUDE.md`:
+
+> Use Hiterminal's `run_in_terminal` tool for dev servers, watch tasks, and commands I ask to run in a visible terminal. Check progress with `read_terminal` using the returned terminal ID.
 
 ## Run the tests
 

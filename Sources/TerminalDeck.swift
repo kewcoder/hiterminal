@@ -3,24 +3,27 @@ import AppKit
 private final class Pane: NSObject {
     let grip = TerminalDragButton()
     var onClose: (() -> Void)?
+    var customTabName: String?
     let session: TerminalSession
     let view = NSView()
     private let state = label("", size: 11, color: .secondaryLabelColor)
     private let activeBadge = label("Active", size: 11, weight: .semibold, color: .controlAccentColor)
     private var restart: NSButton!, choose: NSButton!
-    init(root: URL, kind: TerminalKind) {
-        session = TerminalSession(root: root, kind: kind)
+    init(root: URL, kind: TerminalKind, command: String? = nil) {
+        session = TerminalSession(root: root, kind: kind, command: command)
         super.init()
         restart = button("Restart", "arrow.clockwise", target: self, action: #selector(retry))
         choose = button("Choose executable…", target: self, action: #selector(chooseCLI))
         grip.title = ""; grip.isBordered = false
         grip.image = NSImage(systemSymbolName: "circle.grid.2x3.fill", accessibilityDescription: "Move terminal")
-        grip.toolTip = "Drag this pane to a terminal edge or back to the tab bar"
-        let close = button("", "xmark", target: self, action: #selector(closePane))
-        close.setAccessibilityLabel("Close terminal")
-        close.toolTip = "Close terminal"
+        grip.toolTip = "Drag this pane to a terminal edge or back to the tab bar. Right-click for pane actions."
+        let paneMenu = NSMenu()
+        let close = NSMenuItem(title: "Close Pane", action: #selector(closePane), keyEquivalent: "")
+        close.target = self
+        paneMenu.addItem(close)
+        grip.menu = paneMenu
         activeBadge.isHidden = true
-        let footer = padded(stack([grip, activeBadge, state, spacer(), choose, restart, close], gap: 4), x: 9, y: 3)
+        let footer = padded(stack([grip, activeBadge, state, spacer(), choose, restart], gap: 4), x: 9, y: 3)
         footer.heightAnchor.constraint(equalToConstant: 31).isActive = true
         pin(vertical([session.view, rule(), footer]), in: view)
         session.onStatus = { [weak self] in self?.update() }
@@ -135,7 +138,7 @@ final class TerminalDeck: NSObject {
     private enum Destination { case bar(Int), edge(TerminalTab, Pane, DockEdge) }
     private let preview = NSView()
     private var actionRow: NSView!
-    init(root: URL) {
+    init(root: URL, startWithClaude: Bool = true) {
         self.root = root
         super.init()
         content.wantsLayer = true; content.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -166,10 +169,10 @@ final class TerminalDeck: NSObject {
         empty = NSView(); blank.translatesAutoresizingMaskIntoConstraints = false; empty.addSubview(blank)
         NSLayoutConstraint.activate([blank.centerXAnchor.constraint(equalTo: empty.centerXAnchor), blank.centerYAnchor.constraint(equalTo: empty.centerYAnchor)])
         pin(empty, in: page)
-        addClaude()
+        if startWithClaude { addClaude() }
     }
-    private func makePane(_ kind: TerminalKind) -> Pane {
-        let pane = Pane(root: root, kind: kind)
+    private func makePane(_ kind: TerminalKind, command: String? = nil) -> Pane {
+        let pane = Pane(root: root, kind: kind, command: command)
         wire(pane.grip, source: .pane(pane))
         pane.onClose = { [weak self, weak pane] in
             guard let self, let pane, let tab = self.selected,
@@ -182,10 +185,30 @@ final class TerminalDeck: NSObject {
         }
         return pane
     }
-    private func newTab(_ kind: TerminalKind) {
+    @discardableResult
+    private func newTab(_ kind: TerminalKind, title: String? = nil, command: String? = nil) -> Pane {
         serial += 1
-        let pane = makePane(kind), tab = TerminalTab(name: "\(kind.rawValue) \(serial)", pane: pane)
+        let pane = makePane(kind, command: command)
+        let name = title ?? "\(kind.rawValue) \(serial)"
+        let tab = TerminalTab(name: name, pane: pane)
+        if command != nil { pane.customTabName = name }
         tabs.append(tab); pin(tab.holder, in: page); tab.render(); activate(tab)
+        return pane
+    }
+
+    func runCommand(_ command: String, title: String?) -> TerminalRecord {
+        let name = title ?? String(command.split(whereSeparator: \.isNewline).first?.prefix(48) ?? "Command")
+        return newTab(.shell, title: name, command: command).session.commandSnapshot(tabName: name)
+    }
+
+    func commandRecords(id: UUID? = nil, tailLines: Int? = nil) -> [TerminalRecord] {
+        tabs.flatMap { tab in
+            tab.layout.panes.compactMap { pane in
+                let session = pane.session
+                guard session.command != nil, id == nil || session.id == id else { return nil }
+                return session.commandSnapshot(tabName: tab.name, tailLines: tailLines)
+            }
+        }
     }
     private func activate(_ tab: TerminalTab) {
         selected = tab; empty.isHidden = true
@@ -213,7 +236,11 @@ final class TerminalDeck: NSObject {
             let menu = NSMenu()
             let rename = NSMenuItem(title: "Rename Tab…", action: #selector(renameTab(_:)), keyEquivalent: "")
             rename.target = self; rename.representedObject = tab
-            menu.addItem(rename); b.menu = menu
+            menu.addItem(rename)
+            let close = NSMenuItem(title: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "")
+            close.target = self; close.representedObject = tab
+            menu.addItem(close)
+            b.menu = menu
             tabStrip.addArrangedSubview(b)
             if active { DispatchQueue.main.async { b.scrollToVisible(b.bounds) } }
         }
@@ -235,6 +262,7 @@ final class TerminalDeck: NSObject {
             let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty, self.tabs.contains(where: { $0 === tab }) else { return }
             tab.name = name
+            if tab.layout.panes.count == 1 { tab.active.customTabName = name }
             self.refreshTabs()
             self.focus()
         }
@@ -312,17 +340,25 @@ final class TerminalDeck: NSObject {
             } else { reusable = owner }
         }
         if let tab = reusable, let old = tabs.firstIndex(where: { $0 === tab }) {
-            tabs.remove(at: old); tab.holder.removeFromSuperview()
+            tabs.remove(at: old)
             if let index = insertion, old < index { insertion = index - 1 }
         }
         switch destination {
         case .bar:
             let tab: TerminalTab
-            if let reusable { tab = reusable }
-            else { serial += 1; tab = TerminalTab(name: "\(active.session.kind.rawValue) \(serial)", pane: active) }
+            if let reusable {
+                tab = reusable
+            } else {
+                serial += 1
+                let name = active.customTabName ?? "\(active.session.kind.rawValue) \(serial)"
+                tab = TerminalTab(name: name, pane: active)
+                pin(tab.holder, in: page)
+                tab.render()
+            }
             tabs.insert(tab, at: min(insertion ?? tabs.count, tabs.count))
-            pin(tab.holder, in: page); tab.render(); activate(tab)
+            activate(tab)
         case .edge(let tab, let target, let edge):
+            reusable?.holder.removeFromSuperview()
             let neighbor = PaneLayout.leaf(target)
             let split = PaneLayout.split(vertical: edge.vertical, edge.first ? payload : neighbor, edge.first ? neighbor : payload)
             tab.layout = tab.layout.replacing(target, with: split)!
@@ -362,15 +398,42 @@ final class TerminalDeck: NSObject {
             }
         } else { remove(pane, from: tab) }
     }
+    @objc private func closeTab(_ sender: NSMenuItem) {
+        guard let tab = sender.representedObject as? TerminalTab, tabs.contains(where: { $0 === tab }) else { return }
+        if tab.layout.panes.contains(where: { $0.session.running }), let window = content.window {
+            let alert = NSAlert()
+            alert.messageText = "Close this tab?"
+            alert.informativeText = "This stops the running terminal sessions in this tab."
+            alert.addButton(withTitle: "Keep Open")
+            alert.addButton(withTitle: "Close Tab")
+            alert.beginSheetModal(for: window) { [weak self, weak tab] answer in
+                if answer == .alertSecondButtonReturn, let tab { self?.removeTab(tab) }
+            }
+        } else { removeTab(tab) }
+    }
+
     private func remove(_ pane: Pane, from tab: TerminalTab) {
+        guard tab.layout.panes.contains(where: { $0 === pane }) else { return }
+        guard let layout = tab.layout.replacing(pane, with: nil) else {
+            removeTab(tab)
+            return
+        }
         pane.session.stop()
-        if let layout = tab.layout.replacing(pane, with: nil) {
-            tab.layout = layout; tab.active = layout.panes[0]; tab.render(); refreshTabs(); focus()
+        if tab.active === pane { tab.active = layout.panes[0] }
+        tab.layout = layout
+        tab.render(); refreshTabs(); focus()
+    }
+
+    private func removeTab(_ tab: TerminalTab) {
+        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        tab.layout.panes.forEach { $0.session.stop() }
+        tabs.remove(at: index); tab.holder.removeFromSuperview()
+        if tabs.isEmpty {
+            selected = nil; empty.isHidden = false; refreshTabs()
+        } else if selected === tab {
+            activate(tabs[min(index, tabs.count - 1)])
         } else {
-            let i = tabs.firstIndex { $0 === tab } ?? 0
-            tabs.removeAll { $0 === tab }; tab.holder.removeFromSuperview()
-            if tabs.isEmpty { selected = nil; empty.isHidden = false; refreshTabs() }
-            else { activate(tabs[min(i, tabs.count - 1)]) }
+            refreshTabs()
         }
     }
     func stop() { for tab in tabs { tab.layout.panes.forEach { $0.session.stop() } } }
