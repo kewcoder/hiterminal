@@ -362,9 +362,30 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
     }
 
+    /// Remove from Projects. A worktree with an environment also loses it: its processes stop and its Yerd sites and
+    /// proxies are unlinked, since nothing would be left to tear them down later. The folder and branch stay.
     @objc private func removeSelectedProject() {
         guard let row = contextProjectRow else { return }
-        let removed = saved.remove(at: rows[row].index)
+        let path = saved[rows[row].index].path
+        guard let record = states[path]?.prefs.environment ?? saved[rows[row].index].environment else {
+            removeProject(path); return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Remove \(URL(fileURLWithPath: path).lastPathComponent) from Projects?"
+        alert.informativeText = "This also stops its processes and unlinks \((record.sites + record.proxies).joined(separator: ", "))"
+            + " from Yerd. The folder and its branch stay."
+        alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Remove")
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            guard let self, answer == .alertSecondButtonReturn else { return }
+            self.tearDown(record, root: URL(fileURLWithPath: path, isDirectory: true), state: self.states[path])
+            self.removeProject(path)
+        }
+    }
+
+    private func removeProject(_ path: String) {
+        guard let index = saved.firstIndex(where: { $0.path == path }) else { return }
+        let row = rows.firstIndex { $0.index == index } ?? 0
+        let removed = saved.remove(at: index)
         if removed.path == current?.repo.root.path {
             current?.deck?.content.isHidden = true
             current = nil
@@ -639,8 +660,12 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     private func removeEnvironment(_ state: Worktree) {
         guard let record = state.prefs.environment else { return }
-        stopProcesses(for: state)
-        let root = state.repo.root
+        tearDown(record, root: state.repo.root, state: state)
+    }
+
+    /// Stops the worktree's processes and unlinks its Yerd sites and proxies. Files in the worktree stay as they are.
+    private func tearDown(_ record: EnvironmentRecord, root: URL, state: Worktree?) {
+        if let state { stopProcesses(for: state) }
         environmentQueue.async { [weak self] in
             var errors: [String] = []
             if let client = YerdClient() {
@@ -651,7 +676,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             }
             DispatchQueue.main.async {
                 guard let self else { return }
-                state.prefs.environment = nil
+                state?.prefs.environment = nil
                 self.persist()
                 if !errors.isEmpty { NSLog("Hiterminal environment teardown: %@", errors.joined(separator: "; ")) }
                 self.refreshSites()

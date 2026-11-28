@@ -498,6 +498,20 @@ import WebKit
         try await wait { yerdCalls().contains("unlink demo-review") && (try? environment()) == nil }
         try check(yerdCalls().contains("proxy remove demo-web-review") && workspace.states[reviewRoot.path]?.supervisor == nil,
                   "Remove Environment unlinks the site and proxy, stops the processes and forgets the environment")
+        workspace.setUpEnvironment()
+        try await wait { (try? environment()) != nil && process("demo-web")?.state == "running" }
+        try Data().write(to: calls)
+        guard let removeReview = projects.menu?.items.first(where: { $0.title == "Remove from Projects" }) else {
+            throw WorkspaceError("No remove")
+        }
+        _ = NSApp.sendAction(removeReview.action!, to: removeReview.target, from: removeReview)
+        guard let removeSheet = workspace.window.attachedSheet else { throw WorkspaceError("Missing project removal confirmation") }
+        workspace.window.endSheet(removeSheet, returnCode: .alertSecondButtonReturn)
+        try await wait { yerdCalls().contains("unlink demo-review") && yerdCalls().contains("proxy remove demo-web-review") }
+        let afterRemoval = try JSONDecoder().decode([Preferences].self, from: UserDefaults.standard.data(forKey: "worktrees") ?? Data())
+        try check(workspace.states[reviewRoot.path]?.supervisor == nil && !afterRemoval.contains { $0.path == reviewRoot.path }
+                  && FileManager.default.fileExists(atPath: reviewRoot.path),
+                  "Removing a worktree from Projects stops its processes and unlinks its Yerd sites and proxies, and keeps its folder")
         workspace.shutdown(); workspace.window.orderOut(nil)
         var records = try JSONDecoder().decode([Preferences].self, from: UserDefaults.standard.data(forKey: "worktrees") ?? Data())
         var orphan = Preferences(path: folder.appendingPathComponent("deleted-worktree").path)
