@@ -232,24 +232,23 @@ import WebKit
         workspace.toggleProjects()
         try check(!projects.isHiddenOrHasHiddenAncestor && projects.selectedRow == 0,
                   "Showing Projects restores sidebar selection")
-        var requested: URL?
-        workspace.openInNewWindow = { requested = $0 }
-        guard let openInWindow = projects.menu?.items.first, let action = openInWindow.action else {
-            throw WorkspaceError("Missing project window action")
-        }
-        _ = NSApp.sendAction(action, to: openInWindow.target, from: openInWindow)
-        try check(requested?.path == root.resolvingSymlinksInPath().path, "Project context menu opens the chosen worktree in a new window")
-        workspace.openInNewWindow = nil
-        let detached = Workspace(separate: true)
-        detached.present(restore: false)
-        detached.open(other)
-        try await wait { children(WKWebView.self, in: detached.window.contentView!).count == 1 }
-        try check(children(NSTableView.self, in: detached.window.contentView!).allSatisfy {
-            $0.accessibilityLabel() != "Projects and worktrees"
-        }, "Separate project window has no Projects sidebar")
-        detached.window.performClose(nil)
-        try check(workspace.window.isVisible && visible(WKWebView.self).first === first,
-                  "Closing a separate window leaves the original workspace running")
+        try check(projects.menu?.items.first?.title == "New Workspace…", "The project context menu offers New Workspace")
+        var createdWorkspace: URL?
+        var createdDone = false
+        workspace.createWorkspace(named: "Review Copy", from: root) { createdWorkspace = $0; createdDone = true }
+        try await wait { createdDone }
+        guard let createdWorkspace else { throw WorkspaceError("New Workspace did not create a worktree") }
+        try check(createdWorkspace.lastPathComponent == "review-copy" && (try GitRepository(folder: createdWorkspace)).branch() == "review-copy"
+                  && workspace.window.title.hasPrefix("review-copy"),
+                  "New Workspace creates a worktree and branch named after the task and opens it")
+        try await wait { self.visible(WKWebView.self).count == 1 && self.visible(WKWebView.self).first !== first }
+        try check(projects.numberOfRows == 3, "The new workspace joins the Projects sidebar with its own Claude tab")
+        guard let removeNew = projects.menu?.items.first(where: { $0.title == "Remove from Projects" }) else { throw WorkspaceError("No remove") }
+        projects.selectRowIndexes(IndexSet(integer: projects.selectedRow), byExtendingSelection: false)
+        _ = NSApp.sendAction(removeNew.action!, to: removeNew.target, from: removeNew)
+        _ = try GitRepository.call(root, ["worktree", "remove", "--force", createdWorkspace.path])
+        workspace.open(root)
+        try waitForRestoredProject()
         guard let remove = projects.menu?.items.first(where: { $0.title == "Remove from Projects" }),
               let removeAction = remove.action else { throw WorkspaceError("Missing project removal action") }
         _ = NSApp.sendAction(removeAction, to: remove.target, from: remove)

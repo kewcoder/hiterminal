@@ -38,14 +38,11 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var busy = false, queued = false
     private let projects = NSTableView()
     private var refreshingProjects = false
-    private let separate: Bool
     private var sidebar: NSView?
     private var sidebarButton: NSButton?
     private var mainLeading: NSLayoutConstraint?
     private var sidebarLeading: NSLayoutConstraint?
-    var openInNewWindow: ((URL) -> Void)?
     var didBecomeKey: (() -> Void)?
-    var didClose: (() -> Void)?
     var closeMainWindow: (() -> Void)?
     var onUpdate: (() -> Void)?
     private var updateButton: NSButton?
@@ -60,37 +57,29 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var toolbarDelegate: ToolbarItems!
     var hasDirtyDrafts: Bool { states.values.contains { $0.drafts.values.contains { $0.dirty } } }
 
-    init(separate: Bool = false) {
-        self.separate = separate
+    override init() {
         super.init()
-        window.title = "Hiterminal"; window.titleVisibility = separate ? .visible : .hidden
+        window.title = "Hiterminal"; window.titleVisibility = .hidden
         window.isRestorable = false; window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 440)
-        if !separate { window.setFrameAutosaveName("ClaudeWorkspace.Main") }
+        window.setFrameAutosaveName("ClaudeWorkspace.Main")
         if window.frame.origin == .zero { window.center() }
         window.delegate = self
         panelTabs.selectedSegmentBezelColor = .controlAccentColor
         panelTabs.target = self
         panelTabs.action = #selector(panelTabChanged)
         panelTabs.setAccessibilityLabel("Workspace view")
-        var controls: [NSView] = [panelTabs]
-        if !separate {
-            let toggle = button("", "sidebar.left", target: self, action: #selector(toggleProjects))
-            toggle.setButtonType(.toggle)
-            toggle.toolTip = "Show or hide Projects"
-            toggle.setAccessibilityLabel("Show or hide Projects")
-            sidebarButton = toggle
-            controls.insert(toggle, at: 0)
-            let update = button("Update", "arrow.down.circle", target: self, action: #selector(updateClicked))
-            update.isHidden = true
-            update.contentTintColor = .controlAccentColor
-            update.setAccessibilityLabel("Update Hiterminal")
-            updateButton = update
-            controls.append(update)
-        } else {
-            branchLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 150).isActive = true
-            controls.insert(branchLabel, at: 0)
-        }
+        let toggle = button("", "sidebar.left", target: self, action: #selector(toggleProjects))
+        toggle.setButtonType(.toggle)
+        toggle.toolTip = "Show or hide Projects"
+        toggle.setAccessibilityLabel("Show or hide Projects")
+        sidebarButton = toggle
+        let update = button("Update", "arrow.down.circle", target: self, action: #selector(updateClicked))
+        update.isHidden = true
+        update.contentTintColor = .controlAccentColor
+        update.setAccessibilityLabel("Update Hiterminal")
+        updateButton = update
+        let controls: [NSView] = [toggle, panelTabs, update]
         toolbarDelegate = ToolbarItems(controls: stack(controls, gap: 5))
         let toolbar = NSToolbar(identifier: "WorkspaceToolbar"); toolbar.delegate = toolbarDelegate
         toolbar.displayMode = .iconOnly; window.toolbar = toolbar; window.toolbarStyle = .unifiedCompact
@@ -111,21 +100,17 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             main.bottomAnchor.constraint(equalTo: body.bottomAnchor),
             main.trailingAnchor.constraint(equalTo: body.trailingAnchor)
         ])
-        if separate {
-            fullWidth.isActive = true
-        } else {
-            let sidebar = makeSidebar()
-            self.sidebar = sidebar
-            sidebar.translatesAutoresizingMaskIntoConstraints = false
-            body.addSubview(sidebar)
-            NSLayoutConstraint.activate([
-                sidebar.topAnchor.constraint(equalTo: body.topAnchor),
-                sidebar.bottomAnchor.constraint(equalTo: body.bottomAnchor),
-                sidebar.leadingAnchor.constraint(equalTo: body.leadingAnchor)
-            ])
-            sidebarLeading = main.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 1)
-            setProjectsHidden(UserDefaults.standard.bool(forKey: "projectsHidden"))
-        }
+        let sidebar = makeSidebar()
+        self.sidebar = sidebar
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(sidebar)
+        NSLayoutConstraint.activate([
+            sidebar.topAnchor.constraint(equalTo: body.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            sidebar.leadingAnchor.constraint(equalTo: body.leadingAnchor)
+        ])
+        sidebarLeading = main.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 1)
+        setProjectsHidden(UserDefaults.standard.bool(forKey: "projectsHidden"))
         stage.wantsLayer = true; stage.layer?.backgroundColor = graphite.cgColor
         terminalPage = NSView()
         pin(terminalPage, in: stage)
@@ -140,7 +125,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         files.dirty = { [weak self] path in self?.current?.drafts[path]?.dirty == true }
         if let data = UserDefaults.standard.data(forKey: "worktrees"),
            let records = try? JSONDecoder().decode([Preferences].self, from: data) { saved = records }
-        if !separate { removeOrphanedEnvironments() }
+        removeOrphanedEnvironments()
         refreshSidebar(); redraw()
     }
 
@@ -168,17 +153,13 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         return background
     }
 
-    @objc func openPanel() { chooseProject(inNewWindow: separate) }
-    @objc func openNewWindowPanel() { chooseProject(inNewWindow: true) }
-
-    private func chooseProject(inNewWindow: Bool) {
+    @objc func openPanel() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
         panel.prompt = "Open Project"; panel.message = "Choose a Git repository or worktree."
         panel.beginSheetModal(for: window) { [weak self] answer in
             guard let self, answer == .OK, let path = panel.url else { return }
-            if inNewWindow { self.openInNewWindow?(path) }
-            else { self.open(path) }
+            self.open(path)
         }
     }
 
@@ -204,8 +185,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         state.lastActive = Date()
         if !saved.contains(where: { $0.path == path }) { saved.append(state.prefs) }
         if state.deck == nil {
-            // A separate window does not save its tabs, so it starts fresh instead of resuming the main window's chats.
-            let restore = separate ? [] : (state.prefs.claudeTabs ?? []).filter { ClaudeHistory.isSessionID($0.session) }
+            let restore = (state.prefs.claudeTabs ?? []).filter { ClaudeHistory.isSessionID($0.session) }
             let deck = TerminalDeck(root: repo.root, startWithClaude: startWithClaude, restore: restore)
             state.deck = deck; pin(deck.content, in: terminalPage)
             state.prefs.claudeTabs = deck.savedClaudeTabs()
@@ -242,7 +222,6 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     func persist() {
-        guard !separate else { return }
         for state in states.values {
             if let index = saved.firstIndex(where: { $0.path == state.repo.root.path }) { saved[index] = state.prefs }
         }
@@ -295,9 +274,9 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         projects.dataSource = self
         projects.delegate = self
         let projectMenu = NSMenu()
-        let openWindow = NSMenuItem(title: "Open in New Window", action: #selector(openSelectedInNewWindow), keyEquivalent: "")
-        openWindow.target = self
-        projectMenu.addItem(openWindow)
+        let newWorkspace = NSMenuItem(title: "New Workspace…", action: #selector(newWorkspaceFromSelected), keyEquivalent: "")
+        newWorkspace.target = self
+        projectMenu.addItem(newWorkspace)
         projectMenu.addItem(.separator())
         let remove = NSMenuItem(title: "Remove from Projects", action: #selector(removeSelectedProject), keyEquivalent: "")
         remove.target = self
@@ -324,9 +303,62 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         return saved.indices.contains(row) ? row : nil
     }
 
-    @objc private func openSelectedInNewWindow() {
+    @objc private func newWorkspaceFromSelected() {
         guard let row = contextProjectRow else { return }
-        openInNewWindow?(URL(fileURLWithPath: saved[row].path))
+        askForWorkspace(from: URL(fileURLWithPath: saved[row].path))
+    }
+
+    /// File > New Workspace: a new worktree of the current project.
+    @objc func newWorkspace() {
+        guard let root = current?.repo.root else { openPanel(); return }
+        askForWorkspace(from: root)
+    }
+
+    private func askForWorkspace(from root: URL) {
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.placeholderString = "Fix refund rounding"
+        field.setAccessibilityLabel("Task name")
+        let alert = NSAlert()
+        alert.messageText = "What is the task?"
+        let branch = (try? GitRepository(folder: root))?.branch() ?? "the current branch"
+        let main = WorktreePlan.mainCheckout(of: root)
+        alert.informativeText = "Hiterminal creates a branch and worktree named after the task, from \(branch), in "
+            + "\(main.lastPathComponent)-worktrees, then opens it with a Claude Code tab and its own environment."
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Create"); alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let self, answer == .alertFirstButtonReturn, !name.isEmpty else { return }
+            self.createWorkspace(named: name, from: root)
+        }
+    }
+
+    /// Creates the worktree off the main thread, opens it, then sets up its environment when Yerd and the main
+    /// checkout's `.yerd.toml` files allow it.
+    func createWorkspace(named name: String, from root: URL, completion: ((URL?) -> Void)? = nil) {
+        environmentQueue.async { [weak self] in
+            let result = Result { try NewWorkspace.create(from: root, name: name) }
+            let ready: Bool
+            if case .success(let folder) = result {
+                let main = WorktreePlan.mainCheckout(of: folder)
+                let plan = try? WorktreePlan.make(main: main, worktree: folder.lastPathComponent).available(in: folder)
+                ready = plan?.isEmpty == false && YerdClient() != nil
+            } else { ready = false }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let folder):
+                    self.open(folder)
+                    if ready { self.setUpEnvironment() }
+                    completion?(folder)
+                case .failure(let error):
+                    let alert = NSAlert(); alert.messageText = "Could not create the workspace"
+                    alert.informativeText = error.localizedDescription; alert.beginSheetModal(for: self.window)
+                    completion?(nil)
+                }
+            }
+        }
     }
 
     @objc private func removeSelectedProject() {
@@ -354,7 +386,6 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     private func refreshSidebar() {
-        guard !separate else { return }
         refreshingProjects = true
         defer { refreshingProjects = false }
         projects.reloadData()
@@ -547,7 +578,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         return results.values
     }
 
-    private func setUpEnvironment() {
+    func setUpEnvironment() {
         guard let state = current else { return }
         let root = state.repo.root
         // Ports held by other worktrees stay theirs even while their processes are stopped.
@@ -640,16 +671,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         persist()
         states.values.forEach { $0.supervisor?.stopAll(); $0.deck?.stop() }
     }
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if !separate { closeMainWindow?(); return false }
-        guard hasDirtyDrafts else { return true }
-        let alert = NSAlert()
-        alert.messageText = "Close with unsaved file changes?"
-        alert.addButton(withTitle: "Keep Editing")
-        alert.addButton(withTitle: "Discard and Close")
-        return alert.runModal() == .alertSecondButtonReturn
-    }
-    func windowWillClose(_ notification: Notification) { shutdown(); didClose?() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { closeMainWindow?(); return false }
 }
 
 final class ToolbarItems: NSObject, NSToolbarDelegate {

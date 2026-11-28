@@ -2,7 +2,6 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workspace: Workspace!
-    private var separateWindows: [URL: Workspace] = [:]
     private var workspaceCommands: [NSMenuItem] = []
     private weak var activeWorkspace: Workspace?
     private var terminalIPC: TerminalIPC?
@@ -13,10 +12,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updateQueue = DispatchQueue(label: "Hiterminal.update", qos: .utility)
 
     private func bind(_ target: Workspace) {
-        target.openInNewWindow = { [weak self, weak target] folder in
-            guard let self, let target else { return }
-            self.openSeparate(folder, from: target)
-        }
         target.didBecomeKey = { [weak self, weak target] in
             guard let target else { return }
             self?.activateCommands(for: target)
@@ -28,38 +23,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for item in workspaceCommands { item.target = target }
     }
 
-    private func openSeparate(_ folder: URL, from source: Workspace) {
-        do {
-            let repo = try GitRepository(folder: folder)
-            if let existing = separateWindows[repo.root] {
-                existing.present(restore: false)
-                return
-            }
-            workspace.rememberProject(repo.root)
-            let target = Workspace(separate: true)
-            separateWindows[repo.root] = target
-            bind(target)
-            target.didClose = { [weak self, weak target] in
-                guard let self else { return }
-                self.separateWindows.removeValue(forKey: repo.root)
-                if self.activeWorkspace === target { self.activateCommands(for: self.workspace) }
-            }
-            target.window.cascadeTopLeft(from: NSPoint(x: source.window.frame.minX, y: source.window.frame.maxY))
-            target.open(repo)
-            target.present(restore: false)
-        } catch {
-            let alert = NSAlert(error: error)
-            alert.beginSheetModal(for: source.window)
-        }
-    }
     private func handleTerminalRequest(_ request: TerminalRequest, repo: GitRepository) -> TerminalResponse {
         do {
-            let workspaces = [workspace!] + Array(separateWindows.values)
+            let workspaces = [workspace!]
             switch request.action {
             case "run_in_terminal":
                 try TerminalMCP.validateCommand(request.command, title: request.title)
                 guard let command = request.command else { throw WorkspaceError("Missing terminal command.") }
-                let target = separateWindows[repo.root] ?? workspace!
+                let target = workspace!
                 let title = request.title?.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let record = target.runTerminalCommand(command, title: title?.isEmpty == false ? title : nil, in: repo) else {
                     throw WorkspaceError("Could not open a terminal for this worktree.")
@@ -104,8 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bind(workspace)
         workspace.closeMainWindow = { [weak self] in
             guard let self else { return }
-            if self.separateWindows.isEmpty { NSApp.terminate(nil) }
-            else { self.workspace.window.orderOut(nil) }
+            NSApp.terminate(nil)
         }
         let main = NSMenu()
         func menu(_ name: String) -> NSMenu {
@@ -121,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         app.addItem(.separator()); command(app, "Quit Hiterminal", #selector(NSApplication.terminate(_:)), "q")
         let file = menu("File")
         command(file, "Open Project…", #selector(Workspace.openPanel), "o", target: workspace)
-        command(file, "Open Project in New Window…", #selector(Workspace.openNewWindowPanel), target: workspace)
+        command(file, "New Workspace…", #selector(Workspace.newWorkspace), "N", target: workspace)
         command(file, "Save File", #selector(Workspace.saveFile), "s", target: workspace)
         let edit = menu("Edit")
         for (name, action, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"),
@@ -275,7 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !flag { workspace.present(restore: false) }; return true
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if workspace?.hasDirtyDrafts == true || separateWindows.values.contains(where: { $0.hasDirtyDrafts }) {
+        if workspace?.hasDirtyDrafts == true {
             let alert = NSAlert(); alert.messageText = "Quit with unsaved file changes?"
             alert.informativeText = "Unsaved drafts are held in memory. Quitting discards them."
             alert.addButton(withTitle: "Keep Editing"); alert.addButton(withTitle: "Discard and Quit")
@@ -284,7 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateNow
     }
     func applicationWillTerminate(_ notification: Notification) {
-        workspace?.shutdown(); separateWindows.values.forEach { $0.shutdown() }
+        workspace?.shutdown()
     }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 }

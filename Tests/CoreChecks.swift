@@ -195,6 +195,21 @@ import Darwin
             _ = withUnsafeMutablePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
             return Int(UInt16(bigEndian: a.sin_port))
         }()))
+        try check("A task name becomes a worktree folder next to the main checkout",
+                  NewWorkspace.folder(for: URL(fileURLWithPath: "/code/app"), name: "Fix refund rounding!").path
+                  == "/code/app-worktrees/fix-refund-rounding")
+        let created = try NewWorkspace.create(from: repo.root, name: "Fix refund rounding")
+        let createdRepo = try GitRepository(folder: created)
+        try check("New Workspace creates the worktree and a branch named after the task, from the current branch",
+                  created.lastPathComponent == "fix-refund-rounding" && created.deletingLastPathComponent().lastPathComponent == "env-main-worktrees"
+                  && createdRepo.branch() == "fix-refund-rounding"
+                  && (try GitRepository.call(created, ["rev-parse", "HEAD"]).line) == (try GitRepository.call(repo.root, ["rev-parse", "HEAD"]).line))
+        var duplicate = false
+        do { _ = try NewWorkspace.create(from: repo.root, name: "fix refund rounding") } catch { duplicate = true }
+        try check("A task name whose folder exists is refused", duplicate)
+        _ = try GitRepository.call(repo.root, ["worktree", "remove", created.path])
+        try check("An existing branch is checked out instead of created again",
+                  try GitRepository(folder: NewWorkspace.create(from: repo.root, name: "Fix refund rounding")).branch() == "fix-refund-rounding")
         let saved = try JSONDecoder().decode(EnvironmentRecord.self, from: JSONEncoder().encode(record))
         try check("Environment records round-trip through JSON", saved == record)
     }

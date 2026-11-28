@@ -463,3 +463,27 @@ enum EnvFile {
         return "\"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 }
+
+/// A new worktree and branch, named by the person, next to the main checkout in `<repository>-worktrees/<name>`.
+enum NewWorkspace {
+    static func folder(for main: URL, name: String) -> URL {
+        main.deletingLastPathComponent().appendingPathComponent(main.lastPathComponent + "-worktrees", isDirectory: true)
+            .appendingPathComponent(WorktreePlan.slug(name), isDirectory: true)
+    }
+
+    /// Branches from the worktree at `root`, or checks out the branch when it already exists.
+    static func create(from root: URL, name: String) throws -> URL {
+        let repo = try GitRepository(folder: root)
+        let main = WorktreePlan.mainCheckout(of: repo.root)
+        let folder = folder(for: main, name: name)
+        let branch = folder.lastPathComponent
+        guard !FileManager.default.fileExists(atPath: folder.path) else {
+            throw WorkspaceError("\(folder.path) already exists. Choose another name.")
+        }
+        try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let exists = (try? GitRepository.call(repo.root, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch])) != nil
+        _ = try GitRepository.call(repo.root, exists ? ["worktree", "add", folder.path, branch]
+                                                     : ["worktree", "add", "-b", branch, folder.path, "HEAD"])
+        return try GitRepository(folder: folder).root
+    }
+}

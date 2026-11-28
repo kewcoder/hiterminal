@@ -37,7 +37,13 @@ The local shell is available immediately. To use a Claude Code tab, install Clau
 
 ## Work with projects
 
-Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. Right-click an existing entry and choose **Open in New Window**, or use **File → Open Project in New Window…** to choose a folder. A separate window has its own terminal sessions. Use the toolbar sidebar button to show or hide **Projects**. To remove a sidebar entry, right-click it and choose **Remove from Projects**. Reopen the folder with **+** to add it back and resume its live sessions while the app is open.
+Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. Use the toolbar sidebar button to show or hide **Projects**. To remove a sidebar entry, right-click it and choose **Remove from Projects**. Reopen the folder with **+** to add it back and resume its live sessions while the app is open.
+
+## Start a task in a new workspace
+
+A branch belongs to a folder, so two agents on one folder share one branch: a `git checkout` in one tab moves the other agent too. Give each task its own workspace instead. Right-click a project and choose **New Workspace…**, or choose **File → New Workspace…** (⇧⌘N), and type the task, such as `Fix refund rounding`.
+
+Hiterminal creates a branch named after the task (`fix-refund-rounding`) from the project's current branch, and a worktree for it in `<repository>-worktrees/fix-refund-rounding` next to the main checkout. If the branch already exists, the worktree checks it out instead. The workspace opens in the Projects sidebar with a Claude Code tab, and when the main checkout has `.yerd.toml` files and Yerd is installed, it gets its own environment straight away (see [Give each worktree its own environment](#give-each-worktree-its-own-environment)).
 
 Use **CLI**, **Diff**, and **Files** in the left toolbar to switch views. The selected tab is highlighted. Terminals keep running while Files or Diff is open and while you switch worktrees. Quitting the app ends its terminal processes. On restart, the app restores the last project, view, and file selection, and reopens each worktree's Claude Code tabs with their conversations (see [Continue Claude Code chats](#continue-claude-code-chats)). Shell tabs start fresh.
 
@@ -63,7 +69,7 @@ Each Claude Code tab runs its own conversation. Hiterminal starts it with `claud
 
 Click the clock button in the terminal tab bar, or choose **Terminal → Claude Chat History…** (⌘Y), to list the worktree's past conversations, newest first. The list reads the transcripts Claude Code keeps in `~/.claude/projects/` (or `$CLAUDE_CONFIG_DIR/projects/`) and names each conversation by its `/rename` title, its generated title, or its first prompt. Choose one to resume it in a new tab; an open conversation is checked and choosing it switches to its tab.
 
-A window opened with **Open in New Window** starts fresh Claude tabs and does not save them. Running `/clear` or `/resume` inside a tab starts or switches to another conversation; the tab still reopens the conversation it started with, and the others stay in the history.
+Running `/clear` or `/resume` inside a tab starts or switches to another conversation; the tab still reopens the conversation it started with, and the others stay in the history.
 
 ## Give each worktree its own environment
 
@@ -95,6 +101,7 @@ Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to c
 | Action | Shortcut |
 | --- | --- |
 | Open a project or worktree | ⌘O |
+| New workspace for a task | ⇧⌘N |
 | New Claude Code tab | ⌘T |
 | New shell tab | ⌥⌘T |
 | Split right with a shell | ⌘D |
