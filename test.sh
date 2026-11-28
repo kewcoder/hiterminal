@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+temp="$(mktemp -d)"
+trap 'rm -rf "$temp"' EXIT
+mkdir -p build/module-cache "$temp/alpha" "$temp/beta"
+xcrun swiftc -swift-version 5 -module-cache-path build/module-cache Sources/Git.swift Sources/FileDraft.swift Sources/FileListing.swift Tests/CoreChecks.swift -o "$temp/core"
+"$temp/core"
+xcrun clang -Wall Sources/PTY.c Tests/pty.c -o "$temp/pty"
+cat > "$temp/claude-fixture" <<'FIXTURE'
+#!/bin/sh
+test -t 0 && test -t 1 || exit 99
+IFS= read -r word
+printf '%s|%s|%s|%s\n' "$(basename "$PWD")" "$1" "$word" "$(stty size)"
+exit 7
+FIXTURE
+chmod 755 "$temp/claude-fixture"
+"$temp/pty" "$temp/claude-fixture" "$temp/alpha" "$temp/beta"

@@ -1,0 +1,190 @@
+import AppKit
+import WebKit
+import Darwin
+
+enum TerminalKind: String { case claude = "Claude Code", shell = "Shell" }
+
+final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    let view: WKWebView
+    let kind: TerminalKind
+    var onFocus: (() -> Void)?
+    let root: URL
+    var status = "Starting terminal…" { didSet { onStatus?() } }
+    var onStatus: (() -> Void)?
+    private(set) var exited = false
+    private(set) var needsExecutable = false
+    private var wantsFocus = false
+    private var ready = false
+    private var master: Int32 = -1, pid: pid_t = -1
+    private var cols: UInt16 = 90, rows: UInt16 = 30
+    private var source: DispatchSourceRead?
+    private let inputQueue = DispatchQueue(label: "HitWorkspace.terminal.input")
+    private var pending = Data(), sending = false
+    private var suspended = false
+    private var processExit: Int32?
+    private var endedOutput = false
+
+    init(root: URL, kind: TerminalKind) {
+        self.kind = kind
+        self.root = root
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        view = WKWebView(frame: .zero, configuration: config)
+        super.init()
+        view.navigationDelegate = self
+        config.userContentController.add(self, name: "pty")
+        view.underPageBackgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
+        guard let page = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Terminal") else {
+            status = "Terminal resources are missing."; return
+        }
+        view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+    }
+
+    static func executable() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").components(separatedBy: ":")
+        let guessed = [home + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", home + "/.bun/bin"] + paths
+        let candidates = [UserDefaults.standard.string(forKey: "claudeExecutable")].compactMap { $0 }
+            + guessed.filter { $0.hasPrefix("/") }.map { $0 + "/claude" }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    func start() {
+        guard ready, pid < 0, source == nil else { return }
+        exited = false
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let loginShell = shell.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: shell) ? shell : "/bin/zsh"
+        guard let file = (kind == .shell ? loginShell : Self.executable()) else {
+            needsExecutable = true; status = "Claude Code executable not found"; return
+        }
+        needsExecutable = false
+        pid = cw_start(file, root.path, cols, rows, kind == .shell ? 1 : 0, &master)
+        guard pid > 0 else { exited = true; status = "Could not start the terminal"; return }
+        processExit = nil; endedOutput = false
+        let child = pid, fd = master
+        let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+        source = reader
+        var block = [UInt8](repeating: 0, count: 32768)
+        reader.setEventHandler { [weak self] in
+            guard let self else { return }
+            let n = read(fd, &block, block.count)
+            if n > 0 {
+                self.pending.append(contentsOf: block.prefix(n))
+                if self.pending.count >= 256 * 1024 && !self.suspended {
+                    self.source?.suspend(); self.suspended = true
+                }
+                self.flush()
+            } else if n == 0 || (errno != EAGAIN && errno != EINTR) {
+                self.closeReader()
+                self.endedOutput = true
+                self.finishIfNeeded()
+            }
+        }
+        reader.setCancelHandler { close(fd) }
+        reader.resume()
+        DispatchQueue.global().async { [weak self] in
+            var result: Int32 = 0
+            while waitpid(child, &result, 0) < 0 && errno == EINTR {}
+            let code = (result & 0x7f) == 0 ? result >> 8 : 128 + (result & 0x7f)
+            DispatchQueue.main.async {
+                guard let self, self.pid == child else { return }
+                self.processExit = code
+                self.finishIfNeeded()
+            }
+        }
+        status = kind.rawValue + " running"
+    }
+
+    private func finishIfNeeded() {
+        guard endedOutput, let code = processExit else { return }
+        pid = -1; exited = true; status = "\(kind.rawValue) exited · \(code)"
+    }
+
+    private func closeReader() {
+        if suspended { source?.resume(); suspended = false }
+        source?.cancel(); source = nil; master = -1
+    }
+
+    private func flush() {
+        guard !sending, !pending.isEmpty else { return }
+        let packet = pending.prefix(65536).base64EncodedString()
+        pending.removeFirst(min(65536, pending.count)); sending = true
+        view.callAsyncJavaScript("await window.cwTerminal.write(data)", arguments: ["data": packet],
+                                 in: nil, in: .page) { [weak self] _ in
+            guard let self else { return }
+            self.sending = false
+            if self.suspended && self.pending.count < 128 * 1024 {
+                self.source?.resume(); self.suspended = false
+            }
+            self.flush()
+        }
+    }
+
+    func focus() {
+        wantsFocus = true
+        guard ready, !view.isHiddenOrHasHiddenAncestor, view.window != nil else { return }
+        wantsFocus = false
+        view.window?.makeFirstResponder(view)
+        view.evaluateJavaScript("window.cwTerminal?.focus()")
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let msg = message.body as? [String: Any] else { return }
+        switch msg["kind"] as? String {
+        case "focus": onFocus?()
+        case "ready":
+            ready = true; start(); if wantsFocus { focus() }
+        case "resize":
+            let newCols = UInt16(clamping: max(2, msg["cols"] as? Int ?? 80))
+            let newRows = UInt16(clamping: max(1, msg["rows"] as? Int ?? 24))
+            guard cols != newCols || rows != newRows else { return }
+            cols = newCols; rows = newRows
+            if master >= 0 { cw_resize(master, cols, rows) }
+        case "input":
+            guard master >= 0, let string = msg["text"] as? String else { return }
+            let fd = fcntl(master, F_DUPFD_CLOEXEC, 3)
+            guard fd >= 0 else { return }
+            let data = Data(string.utf8)
+            inputQueue.async {
+                defer { close(fd) }
+                data.withUnsafeBytes { buffer in
+                    guard let address = buffer.baseAddress else { return }
+                    var offset = 0
+                    while offset < buffer.count {
+                        let n = write(fd, address.advanced(by: offset), buffer.count - offset)
+                        if n > 0 { offset += n; continue }
+                        if n < 0 && errno == EINTR { continue }
+                        if n < 0 && errno == EAGAIN {
+                            var item = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                            if poll(&item, 1, 5000) > 0 { continue }
+                        }
+                        break
+                    }
+                }
+            }
+        default: break
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let page = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Terminal")
+        decisionHandler(action.targetFrame?.isMainFrame == true && action.request.url == page ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        status = "Could not load the terminal · \(error.localizedDescription)"
+    }
+
+    var running: Bool { pid > 0 && processExit == nil }
+
+    func stop() {
+        if running {
+            let foreground = master >= 0 ? tcgetpgrp(master) : -1
+            if foreground > 0 && foreground != pid { kill(-foreground, SIGHUP) }
+            kill(-pid, SIGHUP)
+        }
+        closeReader()
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "pty")
+    }
+}

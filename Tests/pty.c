@@ -1,0 +1,36 @@
+#include "../Sources/PTY.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <poll.h>
+#include <sys/wait.h>
+
+int main(int argc, char **argv) {
+    assert(argc == 4);
+    int a, b, status;
+    pid_t first = cw_start(argv[1], argv[2], 100, 30, 0, &a);
+    pid_t second = cw_start(argv[1], argv[3], 100, 30, 0, &b);
+    assert(first > 0 && second > 0 && first != second);
+    cw_resize(a, 87, 27);
+    assert(write(a, "first\n", 6) == 6);
+    assert(write(b, "second\n", 7) == 7);
+    const int fds[] = {a, b};
+    const char *expected[] = {"alpha|--chrome|first|27 87", "beta|--chrome|second|30 100"};
+    for (int i = 0; i < 2; i++) {
+        char out[2048] = {0}; size_t n = 0;
+        while (n < sizeof(out)-1) {
+            struct pollfd item = {.fd=fds[i], .events=POLLIN};
+            assert(poll(&item, 1, 5000) > 0);
+            ssize_t readCount = read(fds[i], out + n, sizeof(out)-1-n);
+            if (readCount <= 0) break;
+            n += readCount;
+        }
+        assert(strstr(out, expected[i]) != NULL);
+        close(fds[i]);
+    }
+    assert(waitpid(first, &status, 0) == first && WIFEXITED(status) && WEXITSTATUS(status) == 7);
+    assert(waitpid(second, &status, 0) == second && WIFEXITED(status) && WEXITSTATUS(status) == 7);
+    puts("PASS independent interactive PTYs, tty stdin/stdout, cwd, --chrome, keyboard input, resize, exit status");
+}
