@@ -10,9 +10,10 @@ xcrun clang -Wall Sources/PTY.c Tests/pty.c -o "$temp/pty"
 cat > "$temp/claude-fixture" <<'FIXTURE'
 #!/bin/sh
 test -t 0 && test -t 1 || exit 99
+test -z "${NO_COLOR+x}" && test "$TERM" = xterm-256color && test "$COLORTERM" = truecolor || exit 98
 IFS= read -r word
 printf '%s|%s|%s|%s\n' "$(basename "$PWD")" "$1" "$word" "$(stty size)"
 exit 7
 FIXTURE
 chmod 755 "$temp/claude-fixture"
-"$temp/pty" "$temp/claude-fixture" "$temp/alpha" "$temp/beta"
+NO_COLOR=1 "$temp/pty" "$temp/claude-fixture" "$temp/alpha" "$temp/beta"

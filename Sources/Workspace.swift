@@ -60,6 +60,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if !separate { window.setFrameAutosaveName("ClaudeWorkspace.Main") }
         if window.frame.origin == .zero { window.center() }
         window.delegate = self
+        panelTabs.selectedSegmentBezelColor = .controlAccentColor
         panelTabs.target = self
         panelTabs.action = #selector(panelTabChanged)
         panelTabs.setAccessibilityLabel("Workspace view")

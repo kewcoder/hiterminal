@@ -6,6 +6,7 @@ private final class Pane: NSObject {
     let session: TerminalSession
     let view = NSView()
     private let state = label("", size: 11, color: .secondaryLabelColor)
+    private let activeBadge = label("Active", size: 11, weight: .semibold, color: .controlAccentColor)
     private var restart: NSButton!, choose: NSButton!
     init(root: URL, kind: TerminalKind) {
         session = TerminalSession(root: root, kind: kind)
@@ -18,7 +19,8 @@ private final class Pane: NSObject {
         let close = button("", "xmark", target: self, action: #selector(closePane))
         close.setAccessibilityLabel("Close terminal")
         close.toolTip = "Close terminal"
-        let footer = padded(stack([grip, state, spacer(), choose, restart, close], gap: 4), x: 9, y: 3)
+        activeBadge.isHidden = true
+        let footer = padded(stack([grip, activeBadge, state, spacer(), choose, restart, close], gap: 4), x: 9, y: 3)
         footer.heightAnchor.constraint(equalToConstant: 31).isActive = true
         pin(vertical([session.view, rule(), footer]), in: view)
         session.onStatus = { [weak self] in self?.update() }
@@ -30,7 +32,10 @@ private final class Pane: NSObject {
         restart.isHidden = !session.exited && !session.needsExecutable
         restart.title = session.needsExecutable ? "Retry" : session.kind == .claude ? "Restart Claude" : "Restart Shell"
     }
-    func highlight(_ selected: Bool) { state.textColor = selected ? .labelColor : .secondaryLabelColor }
+    func highlight(_ selected: Bool) {
+        activeBadge.isHidden = !selected
+        state.textColor = selected ? .labelColor : .secondaryLabelColor
+    }
     @objc private func closePane() { onClose?() }
     @objc private func retry() { session.start(); session.focus() }
     @objc private func chooseCLI() {
@@ -106,7 +111,8 @@ private indirect enum PaneLayout {
     }
 }
 private final class TerminalTab {
-    let id = UUID(), name: String, holder = NSView()
+    let id = UUID(), holder = NSView()
+    var name: String
     var layout: PaneLayout, active: Pane
     init(name: String, pane: Pane) { self.name = name; layout = .leaf(pane); active = pane }
     func render() {
@@ -192,11 +198,48 @@ final class TerminalDeck: NSObject {
             let count = tab.layout.panes.count
             let b = TerminalDragButton(title: tab.name + (count > 1 ? " · \(count)" : ""), target: self, action: #selector(clickedTab(_:)))
             wire(b, source: .tab(tab))
-            b.tag = index; b.controlSize = .small; b.setButtonType(.toggle); b.state = tab === selected ? .on : .off
-            b.setAccessibilityLabel(tab.name); tabStrip.addArrangedSubview(b)
-            if tab === selected { DispatchQueue.main.async { b.scrollToVisible(b.bounds) } }
+            let active = tab === selected
+            b.tag = index; b.controlSize = .small; b.setButtonType(.toggle)
+            b.state = active ? .on : .off
+            if active {
+                b.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+                b.wantsLayer = true
+                b.layer?.cornerRadius = 5
+                b.layer?.borderColor = NSColor.controlAccentColor.cgColor
+                b.layer?.borderWidth = 2
+            }
+            b.toolTip = tab.name
+            b.setAccessibilityLabel(tab.name)
+            let menu = NSMenu()
+            let rename = NSMenuItem(title: "Rename Tab…", action: #selector(renameTab(_:)), keyEquivalent: "")
+            rename.target = self; rename.representedObject = tab
+            menu.addItem(rename); b.menu = menu
+            tabStrip.addArrangedSubview(b)
+            if active { DispatchQueue.main.async { b.scrollToVisible(b.bounds) } }
         }
     }
+    @objc private func renameTab(_ sender: NSMenuItem) {
+        guard let tab = sender.representedObject as? TerminalTab,
+              tabs.contains(where: { $0 === tab }), let window = content.window else { return }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 270, height: 24))
+        field.stringValue = tab.name
+        field.setAccessibilityLabel("Tab name")
+        let alert = NSAlert()
+        alert.messageText = "Rename Terminal Tab"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self, weak tab] result in
+            guard let self, let tab, result == .alertFirstButtonReturn else { return }
+            let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, self.tabs.contains(where: { $0 === tab }) else { return }
+            tab.name = name
+            self.refreshTabs()
+            self.focus()
+        }
+    }
+
     private enum DragID { case tab(UUID), pane(ObjectIdentifier), new(TerminalKind) }
     private func wire(_ button: TerminalDragButton, source: Source) {
         let id: DragID

@@ -4,8 +4,8 @@
     fontFamily: 'Menlo, monospace', fontSize: 13, lineHeight: 1.12,
     scrollback: 8000, cursorBlink: true, macOptionIsMeta: true,
     allowProposedApi: false, allowWindowOps: false,
-    theme: {background: '#171819', foreground: '#ece8df', cursor: '#e99a78',
-      selectionBackground: '#555046', black: '#282a2c', brightBlack: '#808281',
+    theme: {background: '#1e1e1e', foreground: '#e5e5e5', cursor: '#a6a6a6',
+      selectionBackground: '#464646', black: '#282a2c', brightBlack: '#808281',
       red: '#ed8d85', green: '#a2c99c', yellow: '#e7c284', blue: '#96b9dc',
       magenta: '#c2a0d0', cyan: '#8cc8c7', white: '#e9e6df'}
   });

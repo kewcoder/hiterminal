@@ -32,5 +32,5 @@ int main(int argc, char **argv) {
     }
     assert(waitpid(first, &status, 0) == first && WIFEXITED(status) && WEXITSTATUS(status) == 7);
     assert(waitpid(second, &status, 0) == second && WIFEXITED(status) && WEXITSTATUS(status) == 7);
-    puts("PASS independent interactive PTYs, tty stdin/stdout, cwd, --chrome, keyboard input, resize, exit status");
+    puts("PASS independent interactive PTYs, color environment, tty stdin/stdout, cwd, --chrome, keyboard input, resize, exit status");
 }

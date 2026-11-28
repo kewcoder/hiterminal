@@ -33,7 +33,7 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         super.init()
         view.navigationDelegate = self
         config.userContentController.add(self, name: "pty")
-        view.underPageBackgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
+        view.underPageBackgroundColor = NSColor(calibratedWhite: 0.118, alpha: 1)
         guard let page = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Terminal") else {
             status = "Terminal resources are missing."; return
         }

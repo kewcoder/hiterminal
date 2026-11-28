@@ -20,9 +20,10 @@ pid_t cw_start(const char *executable, const char *folder, unsigned short cols, 
     char **env = calloc(count + 6, sizeof(*env));
     if (!env) return -1;
     size_t n = 0;
+    // The PTY supports color. Do not inherit a plain-output setting from the app launcher.
     for (size_t i = 0; i < count; i++) {
         if (!strncmp(environ[i], "TERM=", 5) || !strncmp(environ[i], "COLORTERM=", 10) ||
-            !strncmp(environ[i], "PATH=", 5) || !strncmp(environ[i], "PWD=", 4) ||
+            !strncmp(environ[i], "NO_COLOR=", 9) || !strncmp(environ[i], "PATH=", 5) || !strncmp(environ[i], "PWD=", 4) ||
             !strncmp(environ[i], "CLAUDECODE=", 11) || !strncmp(environ[i], "TERM_PROGRAM=", 13)) continue;
         env[n++] = environ[i];
     }

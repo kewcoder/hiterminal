@@ -92,15 +92,22 @@ import WebKit
         """
         try Data(serverCode.utf8).write(to: server)
         let cli = folder.appendingPathComponent("claude-test")
-        let fixture = "#!/bin/sh\necho \"Fixture active [$1]\"\nwhile IFS= read -r cmd; do\ncase \"$cmd\" in\nfinish) echo SESSION_FINISHED; exit 0;;\n*) echo \"Reply=$cmd\";;\nesac\ndone\n"
+        let fixture = "#!/bin/sh\nif [ -z \"${NO_COLOR+x}\" ]; then printf '\\033[38;2;218;119;86mFixture active [%s]\\033[0m\\n' \"$1\"; else echo \"Fixture active [$1]\"; fi\nwhile IFS= read -r cmd; do\ncase \"$cmd\" in\nfinish) echo SESSION_FINISHED; exit 0;;\n*) echo \"Reply=$cmd\";;\nesac\ndone\n"
         try Data(fixture.utf8).write(to: cli); chmod(cli.path, 0o755)
         UserDefaults.standard.set(cli.path, forKey: "claudeExecutable")
         UserDefaults.standard.removeObject(forKey: "worktrees")
         UserDefaults.standard.removeObject(forKey: "activeWorktree")
         UserDefaults.standard.removeObject(forKey: "projectsHidden")
+        setenv("NO_COLOR", "1", 1)
         workspace = Workspace(); workspace.present(restore: false); workspace.open(root)
         try await wait { guard let web = self.visible(WKWebView.self).first else { return false }; return await self.screen(web).contains("Fixture active [--chrome]") }
         let first = visible(WKWebView.self)[0]
+        let appColor = """
+        [...document.querySelectorAll('.xterm-rows span')].some(span =>
+            span.textContent.includes('Fixture active') && getComputedStyle(span).color === 'rgb(218, 119, 86)')
+        """
+        try check((try? await first.evaluateJavaScript(appColor)) as? Bool == true,
+                  "Embedded terminal renders CLI true color even when its launcher sets NO_COLOR")
         let workspaceWidth = workspace.window.contentView!.bounds.width - 191
         try check(abs(first.frame.width - workspaceWidth) <= 1 && first.frame.height > 100,
                   "Interactive terminal fills the window beside the sidebar")
@@ -145,6 +152,26 @@ import WebKit
         let sizes = visible(WKWebView.self).map { NSStringFromSize($0.frame.size) }.joined(separator: ", ")
         try check(visible(NSSplitView.self).count >= 1 && visible(WKWebView.self).allSatisfy { $0.frame.width > 30 && $0.frame.height > 30 },
                   "Nested right and bottom splits have visible terminals (" + sizes + ")")
+        try check(visible(NSTextField.self).filter { $0.stringValue == "Active" }.count == 1,
+                  "Only the focused split pane displays the Active indicator")
+        guard let selectedTab = visible(TerminalDragButton.self).first(where: { $0.title.hasPrefix("Shell 2") }),
+              let rename = selectedTab.menu?.items.first, let action = rename.action else {
+            throw WorkspaceError("Missing shell tab rename action")
+        }
+        try check(selectedTab.state == .on && selectedTab.layer?.borderWidth == 2,
+                  "The selected terminal tab has an accent outline")
+        _ = NSApp.sendAction(action, to: rename.target, from: rename)
+        guard let sheet = workspace.window.attachedSheet,
+              let field = children(NSTextField.self, in: sheet.contentView!).first(where: {
+                  $0.accessibilityLabel() == "Tab name"
+              }) else { throw WorkspaceError("Missing terminal rename sheet") }
+        field.stringValue = "Development shell"
+        workspace.window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        try await wait { self.visible(TerminalDragButton.self).contains {
+            $0.title == "Development shell · 3" && $0.state == .on
+        } }
+        try check(visible(WKWebView.self).contains { $0 === shell },
+                  "Renaming a selected split tab preserves the running terminal")
         workspace.open(other)
         try await wait { self.visible(WKWebView.self).count == 1 }
         guard let projects = visible(NSTableView.self).first(where: {

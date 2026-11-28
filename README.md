@@ -35,9 +35,9 @@ Use **CLI**, **Diff**, and **Files** in the left toolbar to switch views. The se
 
 ## Use the CLI view
 
-A new worktree starts with a Claude Code tab. Click **+** in the terminal tab bar to add another Claude Code tab, or click the terminal icon to add a shell. Drag either control to a pane edge to create a split. Drag a tab or a pane's dotted handle to a highlighted edge to move the session. Drop it on the tab bar to reorder tabs or turn a pane into its own tab. Press **Esc** to cancel a drag.
+A new worktree starts with a Claude Code tab. Click **+** in the terminal tab bar to add another Claude Code tab, or click the terminal icon to add a shell. Drag either control to a pane edge to create a split. Drag a tab or a pane's dotted handle to a highlighted edge to move the session. Drop it on the tab bar to reorder tabs or turn a pane into its own tab. Press **Esc** to cancel a drag. The active tab has an accent outline. Right-click a Claude Code or shell tab and choose **Rename Tab…** to change its label for the current session.
 
-Click a pane to focus it or click its **×** to close it. Use separate shells for dev servers, tests, and Git commands. After Claude exits, its scrollback stays visible and **Restart Claude** starts a fresh process.
+Click a pane to focus it and show its **Active** indicator. Click **×** to close the pane. Use separate shells for dev servers, tests, and Git commands. After Claude exits, its scrollback stays visible and **Restart Claude** starts a fresh process.
 
 ## Browse and edit Files
 
