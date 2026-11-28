@@ -487,3 +487,39 @@ enum NewWorkspace {
         return try GitRepository(folder: folder).root
     }
 }
+
+/// The Projects sidebar order: each project, followed by its saved worktrees, which are nested under it. A worktree
+/// whose main checkout is not in Projects stays at the top level.
+enum ProjectTree {
+    struct Row: Equatable { let index: Int; let nested: Bool }
+
+    static func rows(_ paths: [String], main: (String) -> String) -> [Row] {
+        let saved = Set(paths)
+        let parents = paths.map { path -> String? in
+            let owner = main(path)
+            return owner != path && saved.contains(owner) ? owner : nil
+        }
+        var rows: [Row] = []
+        for (index, path) in paths.enumerated() where parents[index] == nil {
+            rows.append(Row(index: index, nested: false))
+            rows += paths.indices.filter { parents[$0] == path }.map { Row(index: $0, nested: true) }
+        }
+        return rows
+    }
+
+    /// The main checkout of the folder at `path`, read from a linked worktree's `.git` file without running Git.
+    /// A main checkout, or any other folder, is its own.
+    static func mainCheckout(of path: String) -> String {
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        guard let text = try? String(contentsOf: root.appendingPathComponent(".git"), encoding: .utf8),
+              let line = text.split(whereSeparator: \.isNewline).first, line.hasPrefix("gitdir:") else { return path }
+        let gitdir = URL(fileURLWithPath: line.dropFirst(7).trimmingCharacters(in: .whitespaces), isDirectory: true,
+                         relativeTo: root)
+        let commondir = (try? String(contentsOf: gitdir.appendingPathComponent("commondir"), encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "../.."
+        let common = URL(fileURLWithPath: commondir, isDirectory: true, relativeTo: gitdir)
+            .resolvingSymlinksInPath().standardizedFileURL
+        guard common.lastPathComponent == ".git" else { return path }
+        return common.deletingLastPathComponent().path
+    }
+}

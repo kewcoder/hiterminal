@@ -129,6 +129,16 @@ import Darwin
         let repo = try GitRepository(folder: worktree)
         let mainRoot = WorktreePlan.mainCheckout(of: repo.root)
         try check("A worktree finds its main checkout", mainRoot.path == (try GitRepository(folder: main)).root.path)
+        try check("The sidebar finds a worktree's main checkout from its .git file",
+                  ProjectTree.mainCheckout(of: repo.root.path) == mainRoot.path
+                  && ProjectTree.mainCheckout(of: mainRoot.path) == mainRoot.path
+                  && ProjectTree.mainCheckout(of: temp.path) == temp.path)
+        let parents = ["/code/app-worktrees/a": "/code/app", "/code/app-worktrees/b": "/code/app", "/code/lone-worktrees/c": "/code/lone"]
+        try check("Worktrees are nested under their project; one without its project in the sidebar stays top level",
+                  ProjectTree.rows(["/code/app-worktrees/a", "/code/site", "/code/app", "/code/lone-worktrees/c", "/code/app-worktrees/b"],
+                                   main: { parents[$0] ?? $0 })
+                  == [.init(index: 1, nested: false), .init(index: 2, nested: false), .init(index: 0, nested: true),
+                      .init(index: 4, nested: true), .init(index: 3, nested: false)])
         let plan = try WorktreePlan.make(main: mainRoot, worktree: repo.root.lastPathComponent)
         try check("Each Yerd site gets a copy named after the worktree, with its wildcard and aliases",
                   plan.sites == [.init(name: "app-feat-a", path: ".", php: "8.4", secure: true, domains: ["*.app-feat-a", "app-admin-feat-a"])])

@@ -37,6 +37,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var pending: DispatchWorkItem?, request = 0
     private var busy = false, queued = false
     private let projects = NSTableView()
+    private var rows: [ProjectTree.Row] = [] // The sidebar's rows, each pointing into `saved`.
     private var refreshingProjects = false
     private var sidebar: NSView?
     private var sidebarButton: NSButton?
@@ -300,12 +301,12 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     private var contextProjectRow: Int? {
         let row = projects.clickedRow >= 0 ? projects.clickedRow : projects.selectedRow
-        return saved.indices.contains(row) ? row : nil
+        return rows.indices.contains(row) ? row : nil
     }
 
     @objc private func newWorkspaceFromSelected() {
         guard let row = contextProjectRow else { return }
-        askForWorkspace(from: URL(fileURLWithPath: saved[row].path))
+        askForWorkspace(from: URL(fileURLWithPath: saved[rows[row].index].path))
     }
 
     /// File > New Workspace: a new worktree of the current project.
@@ -363,12 +364,13 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     @objc private func removeSelectedProject() {
         guard let row = contextProjectRow else { return }
-        let removed = saved.remove(at: row)
+        let removed = saved.remove(at: rows[row].index)
         if removed.path == current?.repo.root.path {
             current?.deck?.content.isHidden = true
             current = nil
-            if !saved.isEmpty {
-                let next = saved[min(row, saved.count - 1)]
+            rows = ProjectTree.rows(saved.map(\.path), main: ProjectTree.mainCheckout)
+            if !rows.isEmpty {
+                let next = saved[rows[min(row, rows.count - 1)].index]
                 if let repo = states[next.path]?.repo ?? (try? GitRepository(folder: URL(fileURLWithPath: next.path))) {
                     open(repo)
                     return
@@ -388,8 +390,9 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private func refreshSidebar() {
         refreshingProjects = true
         defer { refreshingProjects = false }
+        rows = ProjectTree.rows(saved.map(\.path), main: ProjectTree.mainCheckout)
         projects.reloadData()
-        if let path = current?.repo.root.path, let row = saved.firstIndex(where: { $0.path == path }) {
+        if let path = current?.repo.root.path, let row = rows.firstIndex(where: { saved[$0.index].path == path }) {
             projects.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             projects.scrollRowToVisible(row)
         } else {
@@ -397,28 +400,36 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { saved.count }
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
+    /// A project row, or a worktree row indented under its project.
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let path = saved[row].path
+        let nested = rows[row].nested
+        let path = saved[rows[row].index].path
         let name = URL(fileURLWithPath: path).lastPathComponent
-        let duplicate = saved.contains {
-            $0.path != path && URL(fileURLWithPath: $0.path).lastPathComponent == name
+        let duplicate = !nested && rows.contains {
+            !$0.nested && saved[$0.index].path != path && URL(fileURLWithPath: saved[$0.index].path).lastPathComponent == name
         }
         let title = duplicate ? (path as NSString).abbreviatingWithTildeInPath : name
         let text = label(title, size: 13)
-        let icon = NSImageView(image: NSImage(systemSymbolName: "folder", accessibilityDescription: nil)!)
+        text.lineBreakMode = .byTruncatingMiddle
+        let icon = NSImageView(image: NSImage(systemSymbolName: nested ? "arrow.triangle.branch" : "folder",
+                                              accessibilityDescription: nil)!)
         icon.contentTintColor = .secondaryLabelColor
         icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        let rowView = padded(stack([icon, text, spacer()], gap: 6), x: 7, y: 3)
+        let indent = NSView()
+        indent.widthAnchor.constraint(equalToConstant: 10).isActive = true
+        let rowView = padded(stack((nested ? [indent] : []) + [icon, text, spacer()], gap: 6), x: 7, y: 3)
         rowView.toolTip = path
         return rowView
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         let row = projects.selectedRow
-        guard !refreshingProjects, saved.indices.contains(row), saved[row].path != current?.repo.root.path else { return }
-        open(URL(fileURLWithPath: saved[row].path))
+        guard !refreshingProjects, rows.indices.contains(row) else { return }
+        let path = saved[rows[row].index].path
+        guard path != current?.repo.root.path else { return }
+        open(URL(fileURLWithPath: path))
     }
 
     @objc func toggleDiff() { toggle(.diff) }

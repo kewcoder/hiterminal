@@ -220,6 +220,13 @@ import WebKit
             $0.accessibilityLabel() == "Projects and worktrees"
         }) else { throw WorkspaceError("Missing project sidebar") }
         try check(projects.numberOfRows == 2 && projects.selectedRow == 1, "Sidebar lists both worktrees and selects the active one")
+        func labelX(_ row: Int) -> CGFloat? {
+            guard let cell = projects.view(atColumn: 0, row: row, makeIfNecessary: true) else { return nil }
+            cell.layoutSubtreeIfNeeded()
+            func find(_ view: NSView) -> NSTextField? { view as? NSTextField ?? view.subviews.lazy.compactMap(find).first }
+            return find(cell).map { $0.convert(NSPoint.zero, to: cell).x }
+        }
+        try check((labelX(1) ?? 0) > (labelX(0) ?? 0) + 8, "A worktree is indented under its project in the sidebar")
         projects.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         try await wait { self.visible(WKWebView.self).count == 3 }
         workspace.previousTab()
