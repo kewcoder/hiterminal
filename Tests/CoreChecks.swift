@@ -239,6 +239,80 @@ import Darwin
         try check("Environment records round-trip through JSON", saved == record)
     }
 
+    static func taskChecks(temp: URL) throws {
+        let base = temp.appendingPathComponent("tasks", isDirectory: true).resolvingSymlinksInPath()
+        let remote = base.appendingPathComponent("backend.git"), seed = base.appendingPathComponent("seed")
+        let frontend = base.appendingPathComponent("frontend"), backend = base.appendingPathComponent("backend")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        @discardableResult func git(_ cwd: URL, _ args: String...) throws -> String {
+            try GitRepository.call(cwd, ["-c", "user.name=F", "-c", "user.email=f@example.invalid", "-c", "commit.gpgSign=false",
+                                         "-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null"] + args).line
+        }
+        try git(base, "init", "-q", "--bare", "-b", "main", remote.path)
+        try git(base, "clone", "-q", remote.path, seed.path)
+        try Data("api\n".utf8).write(to: seed.appendingPathComponent("api"))
+        try git(seed, "add", "."); try git(seed, "commit", "-qm", "Base"); try git(seed, "push", "-q", "-u", "origin", "main")
+        try git(base, "clone", "-q", remote.path, backend.path)
+        try git(backend, "switch", "-q", "-c", "someone-else")
+        try Data("local\n".utf8).write(to: backend.appendingPathComponent("local")); try git(backend, "add", ".")
+        try git(backend, "commit", "-qm", "Local work")
+        try git(base, "init", "-q", "-b", "main", frontend.path)
+        try git(frontend, "commit", "-q", "--allow-empty", "-m", "Base")
+        try git(frontend, "config", "core.excludesFile", "/dev/null") // Your global ignore file must not hide the settings file.
+        let task = try NewWorkspace.create(from: frontend, name: "Fix refund")
+
+        try check("A linked worktree names its task, and a main checkout names none",
+                  TaskWorktree.task(of: task) == "fix-refund" && TaskWorktree.task(of: frontend) == nil)
+        let mains = [frontend.path, backend.path]
+        try check("Repositories are found by folder name, ignoring case, or by path",
+                  try TaskWorktree.repository(named: "Backend", among: mains) == backend.path
+                  && TaskWorktree.repository(named: backend.path + "/", among: mains) == backend.path
+                  && TaskWorktree.repository(named: task.path, among: mains) == frontend.path)
+        var unknown = ""
+        do { _ = try TaskWorktree.repository(named: "mobile", among: mains) } catch { unknown = error.localizedDescription }
+        try check("An unknown repository lists the ones in Projects", unknown.contains("frontend, backend"))
+        try check("New task worktrees start from the remote's default branch, not the checked-out branch",
+                  TaskWorktree.base(of: backend) == "origin/main")
+
+        let made = try TaskWorktree.ensure(task: "fix-refund", in: backend)
+        let worktree = try GitRepository(folder: made.folder)
+        try check("The task gets its own worktree and branch in the other repository, from origin/main",
+                  made.created && made.base == "origin/main" && made.folder.path == backend.path + "-worktrees/fix-refund"
+                  && worktree.branch() == "fix-refund"
+                  && (try git(made.folder, "rev-parse", "HEAD")) == (try git(backend, "rev-parse", "origin/main"))
+                  && !FileManager.default.fileExists(atPath: made.folder.appendingPathComponent("local").path))
+        try check("The task branch does not track the default branch, so a push cannot land on main",
+                  (try? git(made.folder, "rev-parse", "--abbrev-ref", "fix-refund@{upstream}")) == nil)
+        let again = try TaskWorktree.ensure(task: "fix-refund", in: backend)
+        try check("Asking again reuses the worktree", !again.created && again.folder == made.folder)
+        let stray = backend.path + "-worktrees/add-export"
+        try FileManager.default.createDirectory(atPath: stray, withIntermediateDirectories: true)
+        var refused = false
+        do { _ = try TaskWorktree.ensure(task: "add-export", in: backend) } catch { refused = true }
+        try check("A folder in the way that is not the task's worktree is refused", refused)
+
+        let settings = task.appendingPathComponent(TaskWorktree.settingsPath)
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"model":"opus","permissions":{"allow":["Bash(ls)"]}}"#.utf8).write(to: settings)
+        try TaskWorktree.grantAccess(to: [made.folder.path], from: task)
+        try TaskWorktree.grantAccess(to: [made.folder.path], from: task)
+        func json() throws -> [String: Any] { try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any] ?? [:] }
+        let granted = try json(), permissions = granted["permissions"] as? [String: Any]
+        try check("Access lists the worktree once as an additional directory and keeps the other settings",
+                  granted["model"] as? String == "opus" && permissions?["allow"] as? [String] == ["Bash(ls)"]
+                  && permissions?["additionalDirectories"] as? [String] == [made.folder.path])
+        try check("The local settings file is kept out of Git",
+                  try git(task, "status", "--porcelain").isEmpty)
+        try TaskWorktree.revokeAccess(to: [made.folder.path], from: task)
+        try check("Revoking access removes only that directory",
+                  try (json()["permissions"] as? [String: Any])?.keys.sorted() == ["allow"] && json()["model"] as? String == "opus")
+        try Data("not json".utf8).write(to: settings)
+        var untouched = false
+        do { try TaskWorktree.grantAccess(to: [made.folder.path], from: task) } catch { untouched = true }
+        try check("Settings that are not JSON are left alone",
+                  untouched && (try String(contentsOf: settings, encoding: .utf8)) == "not json")
+    }
+
     static var checks = 0
     static func check(_ description: String, _ condition: @autoclosure () throws -> Bool) throws {
         if try !condition() { throw WorkspaceError("FAILED: " + description) }
@@ -372,6 +446,7 @@ import Darwin
                   try JSONDecoder().decode([SavedClaudeTab].self, from: JSONEncoder().encode(saved)) == saved)
         try environmentChecks(temp: temp)
         try updateChecks(temp: temp)
+        try taskChecks(temp: temp)
         print("\(checks) core checks passed")
     }
 }

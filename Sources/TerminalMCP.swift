@@ -19,6 +19,20 @@ struct TerminalRequest: Codable {
     var id: UUID?
     var tailLines: Int?
     var name: String?
+    /// Acts on this task's worktree in the named repository instead of the caller's folder.
+    var repo: String?
+}
+
+/// A repository in Projects, and this task's worktree in it, as Claude Code sees it through MCP.
+struct RepositoryRecord: Codable, Equatable {
+    let name: String
+    let path: String
+    var worktree: String?
+    var branch: String?
+    var role: String?
+    var created: Bool?
+    var basedOn: String?
+    var access: String?
 }
 
 /// A worktree's environment as Claude Code sees it through MCP.
@@ -40,6 +54,7 @@ struct EnvironmentStatus: Codable, Equatable {
 struct TerminalResponse: Codable {
     var terminals: [TerminalRecord]?
     var environment: EnvironmentStatus?
+    var repositories: [RepositoryRecord]?
     var text: String?
     var error: String?
 }
@@ -47,22 +62,33 @@ struct TerminalResponse: Codable {
 enum TerminalMCP {
     private static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
+    private static let repo: [String: Any] = [
+        "type": "string", "minLength": 1, "maxLength": 1024,
+        "description": "Act on this task's worktree in another repository, by name or path from list_projects. Omit for this worktree."]
+
     private static let tools: [[String: Any]] = [
         tool("run_in_terminal", "Run a shell command in a new visible Hiterminal tab in this worktree. Returns immediately with a terminal ID.",
              properties: ["command": ["type": "string", "minLength": 1, "maxLength": 8000],
-                          "title": ["type": "string", "maxLength": 80]], required: ["command"]),
-        tool("list_terminals", "List commands launched through MCP in this worktree, including their status and exit code."),
+                          "title": ["type": "string", "maxLength": 80], "repo": repo], required: ["command"]),
+        tool("list_terminals", "List commands launched through MCP in this worktree, including their status and exit code.",
+             properties: ["repo": repo]),
         tool("read_terminal", "Read the recent output and status of a command terminal in this worktree.",
              properties: ["terminal_id": ["type": "string", "format": "uuid"],
-                          "tail_lines": ["type": "integer", "minimum": 1, "maximum": 500, "default": 80]],
+                          "tail_lines": ["type": "integer", "minimum": 1, "maximum": 500, "default": 80], "repo": repo],
              required: ["terminal_id"]),
-        tool("environment_status", "Show this worktree's local environment: its domain, Yerd sites and proxies, and each process with its state, port, URL and health."),
+        tool("environment_status", "Show this worktree's local environment: its domain, Yerd sites and proxies, and each process with its state, port, URL and health.",
+             properties: ["repo": repo]),
         tool("read_process_log", "Read the recent output of one of this worktree's processes, such as a queue worker or dev server.",
              properties: ["name": ["type": "string", "minLength": 1, "maxLength": 80],
-                          "tail_lines": ["type": "integer", "minimum": 1, "maximum": 500, "default": 80]],
+                          "tail_lines": ["type": "integer", "minimum": 1, "maximum": 500, "default": 80], "repo": repo],
              required: ["name"]),
         tool("restart_process", "Restart one of this worktree's processes.",
-             properties: ["name": ["type": "string", "minLength": 1, "maxLength": 80]], required: ["name"])
+             properties: ["name": ["type": "string", "minLength": 1, "maxLength": 80], "repo": repo], required: ["name"]),
+        tool("list_projects", "List the repositories in Hiterminal's Projects, and this task's worktree in each one that has it."),
+        tool("create_task_worktree", "Before changing another repository, give this task its own worktree there: <repo>-worktrees/<task> on a branch named after this task, from the repository's default branch. Edit files in the returned worktree, never in the repository's main checkout or another task's worktree. Reuses the worktree when this task already has one.",
+             properties: ["repo": ["type": "string", "minLength": 1, "maxLength": 1024,
+                                   "description": "The repository's name or path from list_projects."]],
+             required: ["repo"])
     ]
 
     private static func tool(_ name: String, _ description: String, properties: [String: Any] = [:],
@@ -97,7 +123,7 @@ enum TerminalMCP {
             result = ["protocolVersion": versions.contains(requested) ? requested : versions[0],
                       "serverInfo": ["name": "hiterminal", "version": "0.1.0"],
                       "capabilities": ["tools": [String: Any]()],
-                      "instructions": "Use run_in_terminal for dev servers, watch tasks, and commands requested in a visible terminal. Use environment_status to find this worktree's URLs and processes, and read_process_log when a page or job fails."]
+                      "instructions": "Use run_in_terminal for dev servers, watch tasks, and commands requested in a visible terminal. Use environment_status to find this worktree's URLs and processes, and read_process_log when a page or job fails. When the task needs changes in another repository, call create_task_worktree first and edit only the worktree it returns; pass repo to the other tools to act there."]
         case "ping":
             result = [:]
         case "tools/list":
@@ -115,6 +141,12 @@ enum TerminalMCP {
             let name = params["name"] as? String ?? ""
             let args = params["arguments"] as? [String: Any] ?? [:]
             var request = TerminalRequest(action: name, directory: FileManager.default.currentDirectoryPath)
+            if let repo = args["repo"] {
+                guard let text = repo as? String, !text.trimmingCharacters(in: .whitespaces).isEmpty, text.count <= 1024 else {
+                    throw WorkspaceError("repo must be a repository name or path from list_projects.")
+                }
+                request.repo = text
+            }
             switch name {
             case "run_in_terminal":
                 request.command = args["command"] as? String
@@ -130,8 +162,10 @@ enum TerminalMCP {
                 guard (1...500).contains(lines) else { throw WorkspaceError("tail_lines must be between 1 and 500.") }
                 request.id = id
                 request.tailLines = lines
-            case "environment_status":
+            case "environment_status", "list_projects":
                 break
+            case "create_task_worktree":
+                guard request.repo != nil else { throw WorkspaceError("Provide the repository's name or path from list_projects.") }
             case "read_process_log", "restart_process":
                 guard let process = args["name"] as? String, !process.isEmpty, process.count <= 80 else {
                     throw WorkspaceError("Provide the process name from environment_status.")
@@ -145,11 +179,16 @@ enum TerminalMCP {
             default:
                 throw WorkspaceError("Unknown tool: " + name)
             }
-            let response = try TerminalIPC.request(request)
+            // Creating a worktree checks out the repository, which can take a while in a large one.
+            let response = try TerminalIPC.request(request, timeout: name == "create_task_worktree" ? 180 : 8)
             if let error = response.error { throw WorkspaceError(error) }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             if let text = response.text { return ["content": [["type": "text", "text": text]]] }
+            if let repositories = response.repositories {
+                let data = try encoder.encode(repositories)
+                return ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]
+            }
             if let environment = response.environment {
                 let data = try encoder.encode(environment)
                 return ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]

@@ -488,6 +488,122 @@ enum NewWorkspace {
     }
 }
 
+/// A task that changes several repositories with one Claude Code session. The session runs in the task's own
+/// worktree, and each other repository it changes gets a worktree and branch with the same name, so two tasks that
+/// need the same repository never share a checkout.
+enum TaskWorktree {
+    /// The task's name, from the folder of a linked worktree. A main checkout is no task.
+    static func task(of root: URL) -> String? {
+        ProjectTree.mainCheckout(of: root.path) == root.path ? nil : WorktreePlan.slug(root.lastPathComponent)
+    }
+
+    /// The repository a tool call names, among main checkouts: by folder name, ignoring case, or by path.
+    static func repository(named name: String, among mains: [String]) throws -> String {
+        let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches: [String]
+        if text.hasPrefix("/") || text.hasPrefix("~") {
+            let path = URL(fileURLWithPath: (text as NSString).expandingTildeInPath, isDirectory: true)
+                .resolvingSymlinksInPath().standardizedFileURL.path
+            matches = mains.filter { $0 == path || ProjectTree.mainCheckout(of: path) == $0 }
+        } else {
+            matches = mains.filter { URL(fileURLWithPath: $0).lastPathComponent.caseInsensitiveCompare(text) == .orderedSame }
+        }
+        if matches.count == 1 { return matches[0] }
+        if matches.isEmpty {
+            let names = mains.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: ", ")
+            throw WorkspaceError("No repository named \(text) in Hiterminal's Projects. Add it with + in Projects first."
+                                 + (names.isEmpty ? "" : " Available: \(names)."))
+        }
+        throw WorkspaceError("\(text) matches several repositories. Pass one of these paths: " + matches.joined(separator: ", "))
+    }
+
+    /// The branch a new task worktree starts from: the remote's default branch when Git knows it, then main or
+    /// master, then whatever the main checkout has checked out.
+    static func base(of main: URL) -> String {
+        if let ref = try? GitRepository.call(main, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).line,
+           !ref.isEmpty { return ref }
+        for name in ["main", "master"]
+        where (try? GitRepository.call(main, ["rev-parse", "--verify", "--quiet", "refs/heads/" + name])) != nil {
+            return name
+        }
+        return "HEAD"
+    }
+
+    /// The task's worktree in the repository whose main checkout is `main`: `<main>-worktrees/<task>` on branch
+    /// `<task>`. An existing worktree of that repository on that branch is reused; any other folder there is refused.
+    static func ensure(task: String, in main: URL) throws -> (folder: URL, created: Bool, base: String?) {
+        let folder = NewWorkspace.folder(for: main, name: task)
+        let branch = folder.lastPathComponent
+        if FileManager.default.fileExists(atPath: folder.path) {
+            guard let repo = try? GitRepository(folder: folder), repo.root.path == folder.resolvingSymlinksInPath().path,
+                  ProjectTree.mainCheckout(of: repo.root.path) == main.path, repo.branch() == branch else {
+                throw WorkspaceError("\(folder.path) already exists and is not the \(branch) worktree of \(main.lastPathComponent).")
+            }
+            return (repo.root, false, nil)
+        }
+        try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let exists = (try? GitRepository.call(main, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch])) != nil
+        let base = exists ? nil : base(of: main)
+        // --no-track: a branch made from origin/main must not push to main.
+        _ = try GitRepository.call(main, base.map { ["worktree", "add", "--no-track", "-b", branch, folder.path, $0] }
+                                         ?? ["worktree", "add", folder.path, branch])
+        return (try GitRepository(folder: folder).root, true, base)
+    }
+
+    static let settingsPath = ".claude/settings.local.json"
+
+    /// Lets the Claude Code session in `root` read and edit `folders`, by listing them in
+    /// `permissions.additionalDirectories` of its local settings, which Claude Code reloads when they change.
+    /// Keeps every other setting, and keeps the file out of Git when nothing ignores it yet.
+    static func grantAccess(to folders: [String], from root: URL) throws {
+        try editDirectories(root) { list in list += folders.filter { !list.contains($0) } }
+        let ignored = try? GitRepository.call(root, ["check-ignore", "-q", settingsPath], allowed: [0, 1]).status == 0
+        let tracked = try? GitRepository.call(root, ["ls-files", "--error-unmatch", settingsPath], allowed: [0, 1]).status == 0
+        guard ignored == false, tracked == false,
+              let exclude = try? GitRepository.call(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]).line
+        else { return }
+        let url = URL(fileURLWithPath: exclude)
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let line = "/" + settingsPath
+        guard !text.split(whereSeparator: \.isNewline).contains(where: { $0 == line }) else { return }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data((text.isEmpty || text.hasSuffix("\n") ? text : text + "\n").appending(line + "\n").utf8).write(to: url)
+    }
+
+    /// Takes `folders` back out of the local settings that `grantAccess` wrote.
+    static func revokeAccess(to folders: [String], from root: URL) throws {
+        try editDirectories(root) { list in list.removeAll { folders.contains($0) } }
+    }
+
+    private static func editDirectories(_ root: URL, _ change: (inout [String]) -> Void) throws {
+        let file = root.appendingPathComponent(settingsPath)
+        let exists = FileManager.default.fileExists(atPath: file.path)
+        var settings: [String: Any] = [:]
+        if exists {
+            guard let object = try? JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any] else {
+                throw WorkspaceError("\(file.path) is not a JSON object, so Hiterminal left it alone.")
+            }
+            settings = object
+        }
+        guard settings["permissions"] == nil || settings["permissions"] is [String: Any] else {
+            throw WorkspaceError("permissions in \(file.path) is not an object, so Hiterminal left it alone.")
+        }
+        var permissions = settings["permissions"] as? [String: Any] ?? [:]
+        guard permissions["additionalDirectories"] == nil || permissions["additionalDirectories"] is [String] else {
+            throw WorkspaceError("permissions.additionalDirectories in \(file.path) is not a list of paths, so Hiterminal left it alone.")
+        }
+        let before = permissions["additionalDirectories"] as? [String] ?? []
+        var list = before
+        change(&list)
+        guard list != before else { return }
+        permissions["additionalDirectories"] = list.isEmpty ? nil : list
+        settings["permissions"] = permissions.isEmpty ? nil : permissions
+        let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try (data + Data("\n".utf8)).write(to: file, options: .atomic)
+    }
+}
+
 /// The Projects sidebar order: each project, followed by its saved worktrees, which are nested under it. A worktree
 /// whose main checkout is not in Projects stays at the top level.
 enum ProjectTree {

@@ -12,6 +12,7 @@ struct Preferences: Codable {
     var env: String? // Reads the file selection from version 0.1.
     var claudeTabs: [SavedClaudeTab]? // Claude tabs to resume when the worktree opens again.
     var environment: EnvironmentRecord? // What Hiterminal set up for this worktree, for teardown.
+    var taskOwner: String? // The worktree whose Claude Code session made this one for its task, in another repository.
 }
 
 final class Worktree {
@@ -362,7 +363,11 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             guard let deck = state.deck else { continue }
             let watched = state === current && window.isVisible
             let shown = state.activity.update(lastOutput: deck.lastClaudeOutput, now: now, watched: watched)
-            if state.activity.working { state.lastActive = now }
+            if state.activity.working {
+                // The task's worktrees in other repositories have no Claude Code tab: its session works there too.
+                state.lastActive = now
+                for member in taskWorktrees(of: path) { owner(of: member).states[member]?.lastActive = now }
+            }
             if shown, let row = rows.firstIndex(where: { saved[$0.index].path == path }) { changed.insert(row) }
         }
         guard !changed.isEmpty else { return }
@@ -543,24 +548,40 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     @objc private func removeSelectedProject() {
         guard let row = contextProjectRow else { return }
         let path = saved[rows[row].index].path
-        separateWindows[path]?.window.close()
+        let members = taskWorktrees(of: path)
+        for folder in [path] + members { separateWindows[folder]?.window.close() }
         let record = states[path]?.prefs.environment ?? saved[rows[row].index].environment
+        let memberRecords = members.compactMap { folder in
+            (states[folder]?.prefs ?? saved.first { $0.path == folder })?.environment.map { (folder, $0) }
+        }
         let claudeTabs = states[path]?.deck?.openClaudeTabs ?? 0
         var effects: [String] = []
+        if !members.isEmpty {
+            let names = members.map { URL(fileURLWithPath: $0).deletingLastPathComponent().lastPathComponent + "/" + URL(fileURLWithPath: $0).lastPathComponent }
+            effects.append("removes its task worktrees \(names.joined(separator: ", ")) from Projects"
+                           + (memberRecords.isEmpty ? "" : " and stops their processes"))
+        }
         if claudeTabs > 0 { effects.append(claudeTabs == 1 ? "closes its Claude Code tab" : "closes its \(claudeTabs) Claude Code tabs") }
         if states[path]?.drafts.values.contains(where: { $0.dirty }) == true { effects.append("discards its unsaved file changes") }
         if let record {
             effects.append("stops its processes and unlinks \((record.sites + record.proxies).joined(separator: ", ")) from Yerd")
         }
-        guard !effects.isEmpty else { removeProject(path); return }
+        let remove = { [weak self] in
+            guard let self else { return }
+            if let record { self.tearDown(record, root: URL(fileURLWithPath: path, isDirectory: true), state: self.states[path]) }
+            for (folder, record) in memberRecords {
+                self.tearDown(record, root: URL(fileURLWithPath: folder, isDirectory: true), state: self.states[folder])
+            }
+            members.forEach { self.removeProject($0) }
+            self.removeProject(path)
+        }
+        guard !effects.isEmpty else { remove(); return }
         let alert = NSAlert()
         alert.messageText = "Remove \(URL(fileURLWithPath: path).lastPathComponent) from Projects?"
         alert.informativeText = "This " + effects.joined(separator: ", ") + ". The folder, its branch and its Claude Code chats stay."
         alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Remove")
-        alert.beginSheetModal(for: window) { [weak self] answer in
-            guard let self, answer == .alertSecondButtonReturn else { return }
-            if let record { self.tearDown(record, root: URL(fileURLWithPath: path, isDirectory: true), state: self.states[path]) }
-            self.removeProject(path)
+        alert.beginSheetModal(for: window) { answer in
+            if answer == .alertSecondButtonReturn { remove() }
         }
     }
 
@@ -568,6 +589,9 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         guard let index = saved.firstIndex(where: { $0.path == path }) else { return }
         let row = rows.firstIndex { $0.index == index } ?? 0
         let removed = saved.remove(at: index)
+        if let owner = states[path]?.prefs.taskOwner ?? removed.taskOwner {
+            try? TaskWorktree.revokeAccess(to: [path], from: URL(fileURLWithPath: owner, isDirectory: true))
+        }
         if let state = states.removeValue(forKey: path) {
             stopProcesses(for: state)
             state.deck?.stop(); state.deck?.content.removeFromSuperview(); state.deck = nil
@@ -609,7 +633,15 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
         let indent = NSView()
         indent.widthAnchor.constraint(equalToConstant: 10).isActive = true
-        var views: [NSView] = (nested ? [indent] : []) + [icon, text, spacer()]
+        var views: [NSView] = (nested ? [indent] : []) + [icon, text]
+        let taskOwner = taskOwner(of: path)
+        if taskOwner != nil {
+            let link = NSImageView(image: NSImage(systemSymbolName: "link", accessibilityDescription: "Task worktree")!)
+            link.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .regular)
+            link.contentTintColor = .secondaryLabelColor
+            views.append(link)
+        }
+        views.append(spacer())
         let activity = states[path]?.activity
         if separateWindows[path] != nil {
             let mark = NSImageView(image: NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Open in its own window")!)
@@ -630,9 +662,11 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             views.append(dot)
         }
         let rowView = padded(stack(views, gap: 6), x: 7, y: 3)
-        rowView.toolTip = separateWindows[path] != nil ? path + "\nOpen in its own window"
-            : activity?.working == true ? path + "\nClaude Code is working"
-            : activity?.attention == true ? path + "\nClaude Code is done or needs you" : path
+        let place = taskOwner.map { path + "\nTask worktree of " + URL(fileURLWithPath: $0).lastPathComponent
+            + "; its Claude Code session works here" } ?? path
+        rowView.toolTip = separateWindows[path] != nil ? place + "\nOpen in its own window"
+            : activity?.working == true ? place + "\nClaude Code is working"
+            : activity?.attention == true ? place + "\nClaude Code is done or needs you" : place
         return rowView
     }
 
@@ -801,8 +835,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         return results.values
     }
 
-    func setUpEnvironment() {
-        guard let state = current else { return }
+    /// Sets up the environment of `target`, or of the shown worktree. Quietly logs a failure instead of showing it,
+    /// for a worktree that Claude Code made rather than you.
+    func setUpEnvironment(_ target: Worktree? = nil, quietly: Bool = false) {
+        guard let state = target ?? current else { return }
         let root = state.repo.root
         // Ports held by other worktrees stay theirs even while their processes are stopped.
         let known = separate ? Self.savedProjects() : saved
@@ -829,6 +865,8 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                     self.persist()
                     self.stopProcesses(for: state)
                     self.startProcesses(for: state)
+                case .failure(let error) where quietly:
+                    NSLog("Hiterminal could not set up %@: %@", root.path, error.localizedDescription)
                 case .failure(let error):
                     let alert = NSAlert(); alert.messageText = "Could not set up this worktree"
                     alert.informativeText = error.localizedDescription; alert.beginSheetModal(for: self.window)
@@ -923,5 +961,133 @@ final class ToolbarItems: NSObject, NSToolbarDelegate {
         item.view = controls
         item.label = "Workspace"
         return item
+    }
+}
+
+// MARK: Task worktrees
+
+/// One Claude Code session per task, in the task's own worktree. When the task changes another repository, the
+/// session asks over MCP for a worktree there with the task's name, so two tasks never share a checkout.
+extension Workspace {
+    /// The main checkouts of the repositories in Projects, in sidebar order.
+    private var repositories: [String] {
+        var seen = Set<String>()
+        return saved.map { ProjectTree.mainCheckout(of: $0.path) }.filter { seen.insert($0).inserted }
+    }
+
+    private func preferences(at path: String) -> Preferences? {
+        owner(of: path).states[path]?.prefs ?? states[path]?.prefs ?? saved.first { $0.path == path }
+    }
+
+    /// The task worktree that owns the one at `path`, while that owner is still in Projects.
+    private func taskOwner(of path: String) -> String? {
+        preferences(at: path)?.taskOwner.flatMap { owner in saved.contains { $0.path == owner } ? owner : nil }
+    }
+
+    /// The worktree whose Claude Code session runs the task at `path`: its owner, or itself.
+    private func taskRoot(of path: String) -> String { taskOwner(of: path) ?? path }
+
+    /// The worktrees the task at `root` made in other repositories.
+    func taskWorktrees(of root: String) -> [String] {
+        saved.map(\.path).filter { $0 != root && preferences(at: $0)?.taskOwner == root }
+    }
+
+    func repositoryRecords(for caller: URL) -> [RepositoryRecord] {
+        let root = taskRoot(of: caller.path)
+        let rootMain = ProjectTree.mainCheckout(of: root)
+        let members = taskWorktrees(of: root)
+        let isTask = TaskWorktree.task(of: URL(fileURLWithPath: root, isDirectory: true)) != nil
+        return repositories.map { main in
+            var record = RepositoryRecord(name: URL(fileURLWithPath: main).lastPathComponent, path: main)
+            if main == rootMain {
+                record.worktree = root
+                record.branch = (try? GitRepository(folder: URL(fileURLWithPath: root, isDirectory: true)))?.branch()
+                record.role = isTask ? "this task's own worktree, where Claude Code runs" : "the main checkout, where Claude Code runs"
+            } else if let member = members.first(where: { ProjectTree.mainCheckout(of: $0) == main }) {
+                record.worktree = member
+                record.branch = URL(fileURLWithPath: member).lastPathComponent
+                record.role = "this task's worktree"
+            }
+            return record
+        }
+    }
+
+    /// This task's worktree in the named repository, for tools called with repo.
+    func taskWorktree(in name: String, for caller: URL) throws -> GitRepository {
+        let root = taskRoot(of: caller.path)
+        let main = try TaskWorktree.repository(named: name, among: repositories)
+        if main == ProjectTree.mainCheckout(of: root) { return try GitRepository(folder: URL(fileURLWithPath: root, isDirectory: true)) }
+        guard let member = taskWorktrees(of: root).first(where: { ProjectTree.mainCheckout(of: $0) == main }) else {
+            throw WorkspaceError("This task has no worktree in \(URL(fileURLWithPath: main).lastPathComponent) yet. Call create_task_worktree first.")
+        }
+        return try GitRepository(folder: URL(fileURLWithPath: member, isDirectory: true))
+    }
+
+    /// Why `folder` cannot be the worktree of the task at `root`: another task owns it or works in it.
+    private func conflict(at folder: String, root: String) -> String? {
+        let name = URL(fileURLWithPath: folder).lastPathComponent
+        if let other = taskOwner(of: folder), other != root {
+            return "\(folder) is the \(name) worktree of another task, in \(other). Rename this task's worktree, or finish that task first."
+        }
+        guard taskOwner(of: folder) == nil else { return nil }
+        let tabs = owner(of: folder).states[folder]?.deck?.openClaudeTabs ?? preferences(at: folder)?.claudeTabs?.count ?? 0
+        if tabs > 0 || !taskWorktrees(of: folder).isEmpty {
+            return "\(folder) is where another Claude Code session works on its own \(name) task. Rename this task's worktree, or finish that task first."
+        }
+        return nil
+    }
+
+    /// Makes or reuses the task's worktree in another repository, without switching the window to it: it appears
+    /// under its project in Projects, gets an environment when the main checkout has one, and the task's Claude Code
+    /// session may read and edit it.
+    func createTaskWorktree(_ name: String, for caller: URL, completion: @escaping (Result<RepositoryRecord, Error>) -> Void) {
+        let root = taskRoot(of: caller.path)
+        let rootURL = URL(fileURLWithPath: root, isDirectory: true)
+        let task: String, main: URL
+        do {
+            guard let found = TaskWorktree.task(of: rootURL) else {
+                throw WorkspaceError("Claude Code runs in the main checkout of \(rootURL.lastPathComponent), so there is no task to name the "
+                                     + "worktree after. Start the task in its own worktree first: right-click the project and choose New Workspace….")
+            }
+            main = URL(fileURLWithPath: try TaskWorktree.repository(named: name, among: repositories), isDirectory: true)
+            guard main.path != ProjectTree.mainCheckout(of: root) else {
+                throw WorkspaceError("\(main.lastPathComponent) is this task's own repository. Edit \(root) in place.")
+            }
+            task = found
+            if let reason = conflict(at: NewWorkspace.folder(for: main, name: task).path, root: root) { throw WorkspaceError(reason) }
+        } catch {
+            completion(.failure(error)); return
+        }
+        environmentQueue.async { [weak self] in
+            let result = Result { () -> (folder: URL, created: Bool, base: String?, plan: Bool) in
+                let made = try TaskWorktree.ensure(task: task, in: main)
+                let plan = try? WorktreePlan.make(main: main, worktree: made.folder.lastPathComponent).available(in: made.folder)
+                return (made.folder, made.created, made.base, plan?.isEmpty == false && YerdClient() != nil)
+            }
+            DispatchQueue.main.async {
+                guard let self else { completion(.failure(WorkspaceError("Hiterminal is closing."))); return }
+                completion(Result {
+                    let made = try result.get()
+                    let path = made.folder.path
+                    if let reason = self.conflict(at: path, root: root) { throw WorkspaceError(reason) }
+                    let window = self.owner(of: path)
+                    let state = window.prepare(try GitRepository(folder: made.folder), startWithClaude: false)
+                    state.prefs.taskOwner = root
+                    window.persist(); self.persist(); self.refreshSidebar()
+                    var record = RepositoryRecord(name: main.lastPathComponent, path: main.path, worktree: path,
+                                                  branch: made.folder.lastPathComponent, role: "this task's worktree",
+                                                  created: made.created, basedOn: made.base)
+                    do {
+                        try TaskWorktree.grantAccess(to: [path], from: rootURL)
+                        record.access = "Listed as an additional directory in \(root)/\(TaskWorktree.settingsPath), which Claude Code "
+                            + "reloads. If an edit there still asks for permission, the session has not picked it up yet."
+                    } catch {
+                        record.access = "Not listed as an additional directory: \(error.localizedDescription) Edits there ask for permission."
+                    }
+                    if made.plan && state.prefs.environment == nil { window.setUpEnvironment(state, quietly: true) }
+                    return record
+                })
+            }
+        }
     }
 }

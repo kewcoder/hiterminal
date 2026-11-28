@@ -23,8 +23,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for item in workspaceCommands { item.target = target }
     }
 
-    private func handleTerminalRequest(_ request: TerminalRequest, repo: GitRepository) -> TerminalResponse {
+    private func handleTerminalRequest(_ request: TerminalRequest, repo caller: GitRepository,
+                                       reply: @escaping (TerminalResponse) -> Void) {
+        switch request.action {
+        case "list_projects":
+            reply(TerminalResponse(repositories: workspace.repositoryRecords(for: caller.root)))
+        case "create_task_worktree":
+            workspace.createTaskWorktree(request.repo ?? "", for: caller.root) { result in
+                switch result {
+                case .success(let record): reply(TerminalResponse(repositories: [record]))
+                case .failure(let error): reply(TerminalResponse(error: error.localizedDescription))
+                }
+            }
+        default:
+            reply(handleTerminalRequest(request, repo: caller))
+        }
+    }
+
+    private func handleTerminalRequest(_ request: TerminalRequest, repo caller: GitRepository) -> TerminalResponse {
         do {
+            // With repo, the tool acts on this task's worktree in that repository.
+            let repo = try request.repo.map { try workspace.taskWorktree(in: $0, for: caller.root) } ?? caller
             let workspaces = workspace.allWindows
             let owner = workspace.owner(of: repo.root.path)
             workspace.touch(repo.root)
@@ -124,8 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         workspace.present(restore: explicit == nil)
         if let explicit { workspace.open(URL(fileURLWithPath: explicit)) }
         do {
-            terminalIPC = try TerminalIPC { [weak self] request, repo in
-                self?.handleTerminalRequest(request, repo: repo) ?? TerminalResponse(error: "Hiterminal is closing.")
+            terminalIPC = try TerminalIPC { [weak self] request, repo, reply in
+                guard let self else { reply(TerminalResponse(error: "Hiterminal is closing.")); return }
+                self.handleTerminalRequest(request, repo: repo, reply: reply)
             }
         } catch {
             NSLog("Hiterminal MCP: %@", error.localizedDescription)
@@ -265,6 +285,8 @@ if CommandLine.arguments.dropFirst().first == "mcp" {
     exit(0)
 }
 
+// Claude Code then reads CLAUDE.md from the other repositories of a task, which it reaches as additional directories.
+setenv("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1", 0)
 let application = NSApplication.shared
 let delegate = AppDelegate()
 application.setActivationPolicy(.regular)

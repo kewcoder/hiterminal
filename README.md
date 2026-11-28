@@ -53,6 +53,18 @@ A branch belongs to a folder, so two agents on one folder share one branch: a `g
 
 Hiterminal creates a branch named after the task (`fix-refund-rounding`) from the project's current branch, and a worktree for it in `<repository>-worktrees/fix-refund-rounding` next to the main checkout. If the branch already exists, the worktree checks it out instead. The workspace opens in the Projects sidebar with a Claude Code tab, and when the main checkout has `.yerd.toml` files and Yerd is installed, it gets its own environment straight away (see [Give each worktree its own environment](#give-each-worktree-its-own-environment)).
 
+### Change other repositories in the same task
+
+A task often needs changes in more than one repository: the frontend in one, an endpoint in the backend in another. One Claude Code session does the whole task, but it never edits another repository's main checkout, which another task may be using. With [Hiterminal's MCP tools](#use-hiterminal-tools-from-claude-code) registered, Claude Code calls `create_task_worktree` with the repository's name, and Hiterminal:
+
+- creates `backend-worktrees/fix-refund-rounding` on a branch named after the task, from the repository's default branch (`origin/HEAD`, else `main` or `master`), without tracking it, so a push cannot land on `main`. When the branch already exists, the worktree checks it out, and a task that asks again gets the same worktree.
+- lists it under its project in Projects with a link icon, without a Claude Code tab and without switching the window, and gives it its own environment when the main checkout has `.yerd.toml` files.
+- adds it to `permissions.additionalDirectories` in the task worktree's `.claude/settings.local.json`, which Claude Code reloads, so the session can read and edit it. Other settings in that file stay. When Git does not already ignore the file, Hiterminal adds it to the repository's `info/exclude`. Claude Code tabs also start with `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`, so the other repository's `CLAUDE.md` applies there.
+
+The repository must be in Projects, and the session must run in a task's worktree rather than a main checkout, since the task's name comes from its folder. Two tasks with the same name in different repositories cannot share a worktree: if `backend-worktrees/fix-refund-rounding` belongs to another task, or has a Claude Code session of its own, Hiterminal refuses and says which.
+
+While the task's session works, its other worktrees count as active, so their apps are not stopped for idle time. **Remove from Projects** on the task's worktree also removes its other worktrees from Projects, stops their processes and takes them out of `settings.local.json`. The folders and branches stay. Open one pull request per repository.
+
 Use **CLI**, **Diff**, and **Files** in the left toolbar to switch views. The selected tab is highlighted. Terminals keep running while Files or Diff is open and while you switch worktrees. Quitting the app ends its terminal processes. On restart, the app restores the last project, view, and file selection, and reopens each worktree's Claude Code tabs with their conversations (see [Continue Claude Code chats](#continue-claude-code-chats)). Shell tabs start fresh.
 
 ## Use the CLI view
@@ -142,12 +154,16 @@ For a build you launch from the source tree, substitute the absolute path to tha
 | `environment_status` | Shows the worktree's domain, Yerd sites and proxies, database, and each process with its state, port, URL and health. |
 | `read_process_log` | Reads recent output from one of the worktree's processes by name. |
 | `restart_process` | Restarts one of the worktree's processes by name. |
+| `list_projects` | Lists the repositories in Projects, and the task's worktree in each one that has it. |
+| `create_task_worktree` | Creates or reuses the task's worktree in another repository (see [Change other repositories in the same task](#change-other-repositories-in-the-same-task)) and returns its path. |
+
+Every tool except `list_projects` and `create_task_worktree` also takes an optional `repo`, the name or path of a repository in Projects, to act on the task's worktree there instead: for example, start the backend's tests in a visible terminal in `backend-worktrees/fix-refund-rounding`.
 
 Commands run under your local account using the app's normal shell. Claude Code manages tool approval. The MCP server uses stdio and a local, same-user macOS socket. Closing Claude Code leaves command terminals running in Hiterminal. Close the tab or use Ctrl+C in the pane to stop a running command.
 
 To make the workflow explicit for Claude, add this to your project's `CLAUDE.md`:
 
-> Use Hiterminal's `run_in_terminal` tool for dev servers, watch tasks, and commands I ask to run in a visible terminal. Check progress with `read_terminal` using the returned terminal ID.
+> Use Hiterminal's `run_in_terminal` tool for dev servers, watch tasks, and commands I ask to run in a visible terminal. Check progress with `read_terminal` using the returned terminal ID. Before changing another repository, call `create_task_worktree` and edit only the worktree it returns.
 
 ## Run the tests
 

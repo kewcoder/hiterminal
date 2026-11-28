@@ -5,9 +5,12 @@ final class TerminalIPC {
     private static let messageLimit = 512 * 1024
     private let queue = DispatchQueue(label: "Hiterminal.terminal.ipc")
     private let source: DispatchSourceRead
-    private let handle: (TerminalRequest, GitRepository) -> TerminalResponse
+    /// Answers a request on the main thread, now or later through the reply closure, for work such as creating a
+    /// worktree that should not block the app.
+    typealias Handler = (TerminalRequest, GitRepository, @escaping (TerminalResponse) -> Void) -> Void
+    private let handle: Handler
 
-    init(handle: @escaping (TerminalRequest, GitRepository) -> TerminalResponse) throws {
+    init(handle: @escaping Handler) throws {
         self.handle = handle
         let path = try Self.socketPath()
         let lock = open(path + ".lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
@@ -57,10 +60,11 @@ final class TerminalIPC {
             let request = try JSONDecoder().decode(TerminalRequest.self, from: data)
             let repo = try GitRepository(folder: URL(fileURLWithPath: request.directory, isDirectory: true))
             DispatchQueue.main.async { [handle, queue] in
-                let response = handle(request, repo)
-                queue.async {
-                    do { try Self.writeMessage(response, to: connection) }
-                    catch { try? Self.writeMessage(TerminalResponse(error: error.localizedDescription), to: connection) }
+                handle(request, repo) { response in
+                    queue.async {
+                        do { try Self.writeMessage(response, to: connection) }
+                        catch { try? Self.writeMessage(TerminalResponse(error: error.localizedDescription), to: connection) }
+                    }
                 }
             }
         } catch {
@@ -68,12 +72,13 @@ final class TerminalIPC {
         }
     }
 
-    static func request(_ request: TerminalRequest) throws -> TerminalResponse {
+    /// Sends a request to the app and waits up to `timeout` seconds for its answer.
+    static func request(_ request: TerminalRequest, timeout: Int = 8) throws -> TerminalResponse {
         let path = try socketPath()
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw WorkspaceError("Could not create the MCP connection.") }
         let connection = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        configureConnection(fd)
+        configureConnection(fd, receiveTimeout: timeout)
         try withAddress(path) { address, length in
             guard connect(fd, address, length) == 0 else {
                 throw WorkspaceError("Open the current build of Hiterminal, then retry this tool.")
@@ -110,13 +115,13 @@ final class TerminalIPC {
         }
     }
 
-    private static func configureConnection(_ fd: Int32) {
+    private static func configureConnection(_ fd: Int32, receiveTimeout: Int = 8) {
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         _ = fcntl(fd, F_SETFL, 0)
-        var timeout = timeval(tv_sec: 8, tv_usec: 0)
+        var receive = timeval(tv_sec: receiveTimeout, tv_usec: 0), send = timeval(tv_sec: 8, tv_usec: 0)
         let size = socklen_t(MemoryLayout<timeval>.size)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, size)
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, size)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receive, size)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send, size)
     }
 
     private static func readMessage(_ handle: FileHandle) throws -> Data {
