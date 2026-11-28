@@ -4,73 +4,31 @@ import Darwin
 @main struct CoreChecks {
     static func environmentChecks(temp: URL) throws {
         let fm = FileManager.default
-        let toml = #"""
-        # Worktree environments
-        [worktree]
-        domain = "app-{worktree}"
-        copy = [".env", "web/.env"]
-        clone = [
-          "vendor",   # PHP dependencies
-          "web/node_modules",
-        ]
-        setup = ["echo setup {domain}"]
-        idle_minutes = 15
-
-        [worktree.env.".env"]
-        APP_DOMAIN = "{domain}.test"
-        SESSION_DOMAIN = ".{domain}.test"
-        CACHE_PREFIX = "{worktree}:cache:"
-
-        [worktree.env."web/.env"]
-        VITE_APP_DOMAIN = "{domain}.test"
-
-        [worktree.database]
-        name = "app_{worktree_}"
-        create = "createdb {database}"
-        setup = "migrate --database={database}"
-        drop = "dropdb {database}"
-        env = { ".env" = { DB_DATABASE = "{database}" } }
-
-        [site.app]
-        path = "public"
+        let parsed = try TOML.parse("""
+        name = "app"   # site
         php = "8.4"
-        domains = ["*.{domain}"]
+        secure = true
+        domains = [
+          "*.app",
+          "app-admin",
+        ]
 
-        [process.web]
-        run = "npm run dev -- --port {port}"
-        cwd = "web"
-        proxy = "{domain}-web"
-        health = "/up"
-        env = { NODE_ENV = "development", WORKERS = 2 }
-        depends_on = ["api"]
-
-        [process.api]
-        run = "serve --port {port}"
-        port = 4100
-        autostart = false
-        """#
-        let config = try ProjectConfig(text: toml)
-        try check("hiterminal.toml reads worktree settings, multi-line arrays and comments",
-                  config.domain == "app-{worktree}" && config.clone == ["vendor", "web/node_modules"] && config.idleMinutes == 15)
-        try check("hiterminal.toml reads quoted table names and inline tables",
-                  config.env[".env"]?["SESSION_DOMAIN"] == ".{domain}.test" && config.database?.env[".env"]?["DB_DATABASE"] == "{database}")
-        try check("hiterminal.toml reads sites and processes",
-                  config.sites == [.init(key: "app", name: "{domain}", path: "public", php: "8.4", domains: ["*.{domain}"])]
-                  && config.processes.first { $0.name == "web" }?.env == ["NODE_ENV": "development", "WORKERS": "2"]
-                  && config.processes.first { $0.name == "api" }?.autostart == false)
-        try check("Processes start after their dependencies", config.processesInStartOrder.map(\.name) == ["api", "web"])
+        [proxy_rules]
+        "/" = "http://127.0.0.1:3100"
+        """)
+        try check("TOML reads strings, booleans, multi-line arrays, comments and quoted keys",
+                  parsed["name"]?.string == "app" && parsed["secure"]?.bool == true
+                  && parsed["domains"]?.strings == ["*.app", "app-admin"]
+                  && parsed["proxy_rules"]?.table?["/"]?.string == "http://127.0.0.1:3100")
         var refused = 0
-        for bad in ["[process.x]\ncwd = \".\"", "[process.x]\nrun = \"a\"\ndepends_on = [\"missing\"]",
-                    "a = 1\na = 2", "list = [1, 2", "[[tables]]"] {
-            do { _ = try ProjectConfig(text: bad) } catch { refused += 1 }
-        }
-        try check("hiterminal.toml rejects missing commands, unknown dependencies, duplicates and unclosed arrays", refused == 5)
+        for bad in ["a = 1\na = 2", "list = [1, 2", "[[tables]]", "key"] { do { _ = try TOML.parse(bad) } catch { refused += 1 } }
+        try check("TOML rejects duplicates, unclosed arrays, arrays of tables and bare keys", refused == 4)
         try check("Worktree names become DNS-safe slugs",
-                  TemplateContext.slug("Feature/HIT-123 Refunds!") == "feature-hit-123-refunds" && TemplateContext.slug("___") == "worktree")
-        var context = TemplateContext(worktree: "feat-a")
-        context.domain = context.render("app-{worktree}"); context.port = 4123; context.ports = ["api": 4100]
-        try check("Templates fill worktree, domain and ports",
-                  context.render("{domain}|{worktree_}|{port}|{port:api}") == "app-feat-a|feat_a|4123|4100")
+                  WorktreePlan.slug("Feature/HIT-123 Refunds!") == "feature-hit-123-refunds" && WorktreePlan.slug("___") == "worktree")
+        try check("Main domains are swapped inside URLs and subdomains but not inside longer names",
+                  WorktreePlan.swapDomains(in: "https://api.app.test/v1,.app.test,my-app.test,app.testing",
+                                           ["app.test": "app-feat-a.test"])
+                  == "https://api.app-feat-a.test/v1,.app-feat-a.test,my-app.test,app.testing")
         let env = "# App\r\nAPP_DOMAIN=old.test\r\nexport CACHE_PREFIX=x\r\nKEEP=1\r\n"
         let merged = EnvFile.merge(env, ["APP_DOMAIN": "app-a.test", "CACHE_PREFIX": "a:", "NEW": "has space"])
         try check("Env merge replaces keys in place, keeps CRLF and comments, and appends new keys",
@@ -97,76 +55,90 @@ import Darwin
                   && snapshot.proxies.first?.name == "api" && snapshot.sites[0].url == "https://main.test")
 
         let main = temp.appendingPathComponent("env-main", isDirectory: true)
-        try fm.createDirectory(at: main.appendingPathComponent("vendor/pkg"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: main.appendingPathComponent("web/node_modules/lib"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: main.appendingPathComponent("public"), withIntermediateDirectories: true)
-        try Data("<?php echo 1;\n".utf8).write(to: main.appendingPathComponent("public/index.php"))
-        try Data("dep\n".utf8).write(to: main.appendingPathComponent("vendor/pkg/a.php"))
-        try Data("lib\n".utf8).write(to: main.appendingPathComponent("web/node_modules/lib/index.js"))
-        try Data(".env\n/vendor/\nnode_modules/\n".utf8).write(to: main.appendingPathComponent(".gitignore"))
-        try Data("APP_DOMAIN=main.test\nDB_DATABASE=app\nSECRET=s\n".utf8).write(to: main.appendingPathComponent(".env"))
+        func write(_ path: String, _ text: String) throws {
+            let url = main.appendingPathComponent(path)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try write(".yerd.toml", "name = \"app\"\nphp = \"8.4\"\nsecure = true\ndomains = [\"*.app\", \"app-admin\"]\n")
+        try write("public/index.php", "<?php echo 1;\n")
+        try write("composer.json", "{}\n")
+        try write("vendor/pkg/a.php", "dep\n")
+        try write(".env", "APP_URL=https://app.test\nSESSION_DOMAIN=.app.test\nADMIN=https://app-admin.test\nOTHER=https://other.test\nSECRET=s\n")
         chmod(main.appendingPathComponent(".env").path, 0o640)
-        try Data("VITE_APP_DOMAIN=main.test\n".utf8).write(to: main.appendingPathComponent("web/.env"))
-        try Data(toml.utf8).write(to: main.appendingPathComponent(ProjectConfig.fileName))
+        try write("web/.yerd.toml", "name = \"app-web\"\nsecure = true\n\n[proxy_rules]\n\"/\" = \"http://127.0.0.1:3200\"\n")
+        try write("web/package.json", #"{"scripts":{"dev":"vite"}}"#)
+        try write("web/bun.lock", "{}\n")
+        try write("web/node_modules/lib/index.js", "lib\n")
+        try write("web/.env", "API=https://api.app.test\nVITE_PORT=3200\nOTHER_PORT=9999\n")
+        try write("tool/.yerd.toml", "name = \"app-tool\"\n\n[proxy_rules]\n\"/\" = \"http://127.0.0.1:3300\"\n")
+        try write("tool/package.json", #"{"scripts":{"build":"tsc"}}"#)
+        try write(".gitignore", ".env\n/vendor/\nnode_modules/\n")
         func git(_ cwd: URL, _ args: String...) throws {
             _ = try GitRepository.call(cwd, ["-c", "user.name=F", "-c", "user.email=f@example.invalid", "-c", "commit.gpgSign=false"] + args)
         }
-        try git(main, "init", "-q", "-b", "main"); try git(main, "add", "public", ".gitignore"); try git(main, "commit", "-qm", "base")
+        try git(main, "init", "-q", "-b", "main"); try git(main, "add", "."); try git(main, "commit", "-qm", "base")
         let worktree = temp.appendingPathComponent("Feat A", isDirectory: true)
         try git(main, "worktree", "add", "-q", "-b", "feat-a", worktree.path)
         let repo = try GitRepository(folder: worktree)
-        guard let (loaded, loadedMain) = try ProjectConfig.load(for: repo.root) else { throw WorkspaceError("FAILED: config not found") }
-        try check("A worktree reads hiterminal.toml from the main checkout, even uncommitted",
-                  loaded == config && loadedMain.path == (try GitRepository(folder: main)).root.path)
-        let mainEnv = WorktreeEnvironment(root: try GitRepository(folder: main).root, main: loadedMain, config: loaded, yerd: yerd)
+        let mainRoot = WorktreePlan.mainCheckout(of: repo.root)
+        try check("A worktree finds its main checkout", mainRoot.path == (try GitRepository(folder: main)).root.path)
+        let plan = try WorktreePlan.make(main: mainRoot, worktree: repo.root.lastPathComponent)
+        try check("Each Yerd site gets a copy named after the worktree, with its wildcard and aliases",
+                  plan.sites == [.init(name: "app-feat-a", path: ".", php: "8.4", secure: true, domains: ["*.app-feat-a", "app-admin-feat-a"])])
+        try check("A proxied app with a dev script runs it with its package manager; one without is skipped",
+                  plan.processes == [.init(name: "app-web", run: "bun run dev", cwd: "web", proxy: "app-web-feat-a",
+                                           domains: [], secure: true, mainPort: 3200)])
+        try check("The plan copies every .env and clones vendor and node_modules beside their manifests",
+                  plan.copy == [".env", "web/.env"] && plan.clone == ["vendor", "web/node_modules"])
+        try check("The plan maps each main domain to the worktree's",
+                  plan.replacements["app.test"] == "app-feat-a.test" && plan.replacements["app-admin.test"] == "app-admin-feat-a.test"
+                  && plan.replacements["app-web.test"] == "app-web-feat-a.test")
+        try fm.createDirectory(at: repo.root.appendingPathComponent("web"), withIntermediateDirectories: true)
+        try Data(#"{"scripts":{"dev":"vite"}}"#.utf8).write(to: repo.root.appendingPathComponent("web/package.json"))
+        let bare = temp.appendingPathComponent("Bare", isDirectory: true)
+        try fm.createDirectory(at: bare, withIntermediateDirectories: true)
+        try check("Sites and apps the worktree lacks are left out",
+                  plan.available(in: repo.root) == plan && plan.available(in: bare).sites.count == 1
+                  && plan.available(in: bare).processes.isEmpty)
         var mainRefused = false
-        do { _ = try mainEnv.provision() } catch { mainRefused = true }
+        do { _ = try WorktreeEnvironment(root: mainRoot, main: mainRoot, plan: plan, yerd: yerd).provision(ports: [:]) } catch { mainRefused = true }
         try check("The main checkout is never provisioned", mainRefused)
         calls.removeAll()
-        let environment = WorktreeEnvironment(root: repo.root, main: loadedMain, config: loaded, yerd: yerd)
-        let (record, script) = try environment.provision(ports: ["web": 4200])
+        let environment = WorktreeEnvironment(root: repo.root, main: mainRoot, plan: plan, yerd: yerd)
+        let record = try environment.provision(ports: ["app-web": 4200])
         let worktreeEnv = try String(contentsOf: repo.root.appendingPathComponent(".env"), encoding: .utf8)
-        try check("Provisioning copies .env and sets the worktree's domain, cookie and cache prefix",
-                  EnvFile.value(of: "APP_DOMAIN", in: worktreeEnv) == "app-feat-a.test"
+        try check("Copied .env files point at the worktree's domains and keep every other value",
+                  EnvFile.value(of: "APP_URL", in: worktreeEnv) == "https://app-feat-a.test"
                   && EnvFile.value(of: "SESSION_DOMAIN", in: worktreeEnv) == ".app-feat-a.test"
-                  && EnvFile.value(of: "CACHE_PREFIX", in: worktreeEnv) == "feat-a:cache:"
-                  && EnvFile.value(of: "SECRET", in: worktreeEnv) == "s")
-        try check("The shared database is kept", EnvFile.value(of: "DB_DATABASE", in: worktreeEnv) == "app" && record.database == nil)
+                  && EnvFile.value(of: "ADMIN", in: worktreeEnv) == "https://app-admin-feat-a.test"
+                  && EnvFile.value(of: "OTHER", in: worktreeEnv) == "https://other.test" && EnvFile.value(of: "SECRET", in: worktreeEnv) == "s")
         var info = stat(); stat(repo.root.appendingPathComponent(".env").path, &info)
         try check("Env file permissions survive", info.st_mode & 0o777 == 0o640)
-        try check("Nested env files get their values",
-                  EnvFile.value(of: "VITE_APP_DOMAIN", in: try String(contentsOf: repo.root.appendingPathComponent("web/.env"), encoding: .utf8)) == "app-feat-a.test")
+        let webEnv = try String(contentsOf: repo.root.appendingPathComponent("web/.env"), encoding: .utf8)
+        try check("An app's own .env gets the worktree domains and its new port",
+                  EnvFile.value(of: "API", in: webEnv) == "https://api.app-feat-a.test" && EnvFile.value(of: "VITE_PORT", in: webEnv) == "4200"
+                  && EnvFile.value(of: "OTHER_PORT", in: webEnv) == "9999")
         try check("Dependency folders are cloned from the main checkout",
                   try String(contentsOf: repo.root.appendingPathComponent("vendor/pkg/a.php"), encoding: .utf8) == "dep\n"
                   && fm.fileExists(atPath: repo.root.appendingPathComponent("web/node_modules/lib/index.js").path))
-        try check("The Yerd site is linked on the worktree's domain with PHP, HTTPS and its wildcard",
-                  calls == [["link", "app-feat-a", repo.root.appendingPathComponent("public").path], ["use", "app-feat-a", "8.4"],
-                            ["secure", "app-feat-a"], ["domain", "add", "app-feat-a", "*.app-feat-a.test"],
-                            ["proxy", "add", "app-feat-a-web", "http://127.0.0.1:4200"], ["secure", "app-feat-a-web"]])
+        try check("The Yerd site is linked with PHP, HTTPS and its domains, and the app gets a proxy on its port",
+                  calls == [["link", "app-feat-a", repo.root.path], ["use", "app-feat-a", "8.4"], ["secure", "app-feat-a"],
+                            ["domain", "add", "app-feat-a", "*.app-feat-a.test"], ["domain", "add", "app-feat-a", "app-admin-feat-a.test"],
+                            ["proxy", "add", "app-web-feat-a", "http://127.0.0.1:4200"], ["secure", "app-web-feat-a"]])
         try check("The record keeps what to tear down",
-                  record.sites == ["app-feat-a"] && record.proxies == ["app-feat-a-web"] && record.slug == "feat-a"
-                  && record.ports == ["web": 4200])
-        try check("Setup commands are rendered into one script", script == "set -e\necho setup app-feat-a")
-        try Data("APP_DOMAIN=edited\n".utf8).write(to: repo.root.appendingPathComponent("web/marker"))
+                  record.sites == ["app-feat-a"] && record.proxies == ["app-web-feat-a"] && record.domain == "app-feat-a"
+                  && record.ports == ["app-web": 4200])
+        try Data("x\n".utf8).write(to: repo.root.appendingPathComponent("marker"))
         calls.removeAll()
-        _ = try environment.provision(previous: record)
-        try check("Setting up again first removes the previous site and proxy",
-                  calls.prefix(2) == [["unlink", "app-feat-a"], ["proxy", "remove", "app-feat-a-web"]])
-        try check("Provisioning again keeps files that already exist",
-                  fm.fileExists(atPath: repo.root.appendingPathComponent("web/marker").path)
-                  && EnvFile.value(of: "SECRET", in: try String(contentsOf: repo.root.appendingPathComponent(".env"), encoding: .utf8)) == "s")
+        _ = try environment.provision(ports: ["app-web": 4200], previous: record)
+        try check("Setting up again first removes the previous site and proxy, and keeps the worktree's files",
+                  calls.prefix(2) == [["unlink", "app-feat-a"], ["proxy", "remove", "app-web-feat-a"]]
+                  && fm.fileExists(atPath: repo.root.appendingPathComponent("marker").path)
+                  && EnvFile.value(of: "APP_URL", in: try String(contentsOf: repo.root.appendingPathComponent(".env"), encoding: .utf8)) == "https://app-feat-a.test")
         calls.removeAll()
-        let (own, ownScript) = try environment.provision(mode: .own)
-        try check("Its own database sets DB_DATABASE and runs create and setup first",
-                  own.database == "app_feat_a"
-                  && EnvFile.value(of: "DB_DATABASE", in: try String(contentsOf: repo.root.appendingPathComponent(".env"), encoding: .utf8)) == "app_feat_a"
-                  && ownScript == "set -e\ncreatedb app_feat_a\nmigrate --database=app_feat_a\necho setup app-feat-a")
-        calls.removeAll()
-        var withProxy = own; withProxy.proxies = ["app-feat-a-web"]
-        let teardown = environment.teardown(withProxy)
-        try check("Teardown unlinks sites, removes proxies and drops its own database",
-                  teardown.errors.isEmpty && calls == [["unlink", "app-feat-a"], ["proxy", "remove", "app-feat-a-web"]]
-                  && teardown.script == "set -e\ndropdb app_feat_a")
+        try check("Teardown unlinks the sites and removes the proxies",
+                  environment.teardown(record).isEmpty && calls == [["unlink", "app-feat-a"], ["proxy", "remove", "app-web-feat-a"]])
         let ports = PortPool.allocate(["a", "b", "c"], taken: [4101], isFree: { $0 != 4100 })
         try check("Ports skip busy and already given ports", ports == ["a": 4102, "b": 4103, "c": 4104])
         try check("A real busy port is detected", !PortPool.isFree({

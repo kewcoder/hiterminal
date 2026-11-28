@@ -124,7 +124,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         welcome = makeWelcome(); pin(welcome, in: stage)
         pin(diff.content, in: inspector); pin(files.content, in: inspector); pin(sites.content, in: inspector)
         sites.refresh = { [weak self] in self?.refreshSites() }
-        sites.setUp = { [weak self] mode in self?.setUpEnvironment(mode) }
+        sites.setUp = { [weak self] in self?.setUpEnvironment() }
         sites.remove = { [weak self] in self?.confirmRemoveEnvironment() }
         sites.processAction = { [weak self] name, action in self?.processAction(name, action) }
         diff.refresh = { [weak self] in self?.scheduleRefresh(immediate: true) }
@@ -491,12 +491,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             model.record = record
             model.worktreeRoot = root.path
             model.processes = rows
-            let loaded = try? ProjectConfig.load(for: root)
-            model.hasConfig = loaded != nil
-            model.offersDatabase = loaded?.config.database != nil
-            let main = loaded?.main ?? ProjectConfig.mainCheckout(of: root)
+            let main = WorktreePlan.mainCheckout(of: root)
             model.projectRoot = main.path
             model.isMainCheckout = main.standardizedFileURL.path == root.standardizedFileURL.path
+            model.hasConfig = (try? WorktreePlan.make(main: main, worktree: root.lastPathComponent).available(in: root))?.isEmpty == false
             if let client = YerdClient() {
                 do { model.snapshot = try client.snapshot() } catch { model.error = error.localizedDescription }
             } else { model.hasYerd = false }
@@ -532,34 +530,32 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         return results.values
     }
 
-    private func setUpEnvironment(_ mode: DatabaseMode) {
+    private func setUpEnvironment() {
         guard let state = current else { return }
         let root = state.repo.root
         // Ports held by other worktrees stay theirs even while their processes are stopped.
         let taken = Set((saved.compactMap(\.environment) + states.values.compactMap(\.prefs.environment))
             .filter { $0.worktree != root.path }.flatMap { $0.ports.values })
+        let previous = state.prefs.environment
         environmentQueue.async { [weak self] in
-            let result = Result { () -> (EnvironmentRecord, String?) in
-                guard let (config, main) = try ProjectConfig.load(for: root) else {
-                    throw WorkspaceError("Add hiterminal.toml to the main checkout first.")
-                }
+            let result = Result { () -> EnvironmentRecord in
                 guard let client = YerdClient() else { throw WorkspaceError("Install Yerd from yerd.app first.") }
                 let tld = (try? client.snapshot().tld) ?? "test"
-                var environment = WorktreeEnvironment(root: root, main: main, config: config, yerd: client)
+                let main = WorktreePlan.mainCheckout(of: root)
+                let plan = try WorktreePlan.make(main: main, worktree: root.lastPathComponent, tld: tld).available(in: root)
+                var environment = WorktreeEnvironment(root: root, main: main, plan: plan, yerd: client)
                 environment.tld = tld
-                let ports = state.prefs.environment?.ports
-                    ?? PortPool.allocate(config.processes.filter { $0.port == nil }.map(\.name), taken: taken)
-                return try environment.provision(mode: mode, ports: ports, previous: state.prefs.environment)
+                let missing = plan.processes.map(\.name).filter { previous?.ports[$0] == nil }
+                let ports = (previous?.ports ?? [:]).merging(PortPool.allocate(missing, taken: taken)) { old, _ in old }
+                return try environment.provision(ports: ports, previous: previous)
             }
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
-                case .success(let (record, script)):
+                case .success(let record):
                     state.prefs.environment = record
                     self.persist()
-                    if let script, let deck = state.deck {
-                        _ = deck.runCommand(script, title: "Worktree setup")
-                    }
+                    self.stopProcesses(for: state)
                     self.startProcesses(for: state)
                 case .failure(let error):
                     let alert = NSAlert(); alert.messageText = "Could not set up this worktree"
@@ -574,8 +570,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         guard let state = current, let record = state.prefs.environment else { return }
         let alert = NSAlert()
         alert.messageText = "Remove this worktree's environment?"
-        alert.informativeText = "This unlinks \(record.sites.joined(separator: ", ")) from Yerd and stops its processes."
-            + (record.database.map { " It also drops the database \($0)." } ?? "")
+        alert.informativeText = "This unlinks \((record.sites + record.proxies).joined(separator: ", ")) from Yerd and stops its processes."
             + " Files in the worktree stay as they are."
         alert.addButton(withTitle: "Keep"); alert.addButton(withTitle: "Remove")
         alert.beginSheetModal(for: window) { [weak self] answer in
@@ -588,21 +583,17 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         stopProcesses(for: state)
         let root = state.repo.root
         environmentQueue.async { [weak self] in
-            var errors: [String] = [], script: String?
+            var errors: [String] = []
             if let client = YerdClient() {
-                let config = (try? ProjectConfig.load(for: root))
-                if let config {
-                    let environment = WorktreeEnvironment(root: root, main: config.main, config: config.config, yerd: client)
-                    (errors, script) = environment.teardown(record)
-                } else {
-                    for name in record.sites { do { try client.unlink(name) } catch { errors.append(error.localizedDescription) } }
-                }
+                let main = WorktreePlan.mainCheckout(of: root)
+                let plan = (try? WorktreePlan.make(main: main, worktree: root.lastPathComponent))
+                    ?? WorktreePlan(slug: record.slug, sites: [], processes: [], copy: [], clone: [], replacements: [:])
+                errors = WorktreeEnvironment(root: root, main: main, plan: plan, yerd: client).teardown(record)
             }
             DispatchQueue.main.async {
                 guard let self else { return }
                 state.prefs.environment = nil
                 self.persist()
-                if let script, let deck = state.deck { _ = deck.runCommand(script, title: "Drop worktree database") }
                 if !errors.isEmpty { NSLog("Hiterminal environment teardown: %@", errors.joined(separator: "; ")) }
                 self.refreshSites()
             }
@@ -622,7 +613,6 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             for record in orphans {
                 for name in record.sites { try? client.unlink(name) }
                 for name in record.proxies { try? client.removeProxy(name) }
-                if let database = record.database { NSLog("Hiterminal: worktree %@ is gone; drop its database %@ by hand.", record.worktree, database) }
             }
         }
     }

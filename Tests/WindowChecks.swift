@@ -397,28 +397,24 @@ import WebKit
         try Data(yerdScript.utf8).write(to: fakeYerd); chmod(fakeYerd.path, 0o755)
         UserDefaults.standard.set(fakeYerd.path, forKey: "yerdExecutable")
         try Data("APP_DOMAIN=demo.test\nSECRET=keep\n".utf8).write(to: root.appendingPathComponent(".env"))
-        try Data("""
-        [worktree]
-        domain = "demo-{worktree}"
-        copy = [".env"]
-        setup = ["echo SETUP_FOR_{domain}"]
-
-        [worktree.env.".env"]
-        APP_DOMAIN = "{domain}.test"
-
-        [site.app]
-        path = "."
-        php = "8.4"
-        domains = ["*.{domain}"]
-
-        [process.web]
-        run = "echo WEB_PORT=$PORT; exec python3 -m http.server {port} --bind 127.0.0.1"
-        proxy = "{domain}-web"
-        health = "/"
-
-        [process.crashy]
-        run = "echo CRASH_RUN; exit 3"
-        """.utf8).write(to: root.appendingPathComponent(ProjectConfig.fileName))
+        func put(_ path: String, _ text: String) throws {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try put(".yerd.toml", "name = \"demo\"\nphp = \"8.4\"\nsecure = true\ndomains = [\"*.demo\"]\n")
+        try put("web/.yerd.toml", "name = \"demo-web\"\nsecure = true\n\n[proxy_rules]\n\"/\" = \"http://127.0.0.1:3900\"\n")
+        try put("web/package.json", #"{"scripts":{"dev":"echo WEB_PORT=$PORT; exec python3 -m http.server $PORT --bind 127.0.0.1"}}"#)
+        try put("crashy/.yerd.toml", "name = \"demo-crashy\"\n\n[proxy_rules]\n\"/\" = \"http://127.0.0.1:3901\"\n")
+        try put("crashy/package.json", #"{"scripts":{"dev":"echo CRASH_RUN; exit 3"}}"#)
+        try put("only-on-main/.yerd.toml", "name = \"demo-main-only\"\n\n[proxy_rules]\n\"/\" = \"http://127.0.0.1:3902\"\n")
+        try put("only-on-main/package.json", #"{"scripts":{"dev":"true"}}"#)
+        // The worktree has the apps' files, as if they were committed; only-on-main exists on the main checkout only.
+        for path in ["web/package.json", "crashy/package.json"] {
+            let target = reviewRoot.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: root.appendingPathComponent(path), to: target)
+        }
         func yerdCalls() -> String { (try? String(contentsOf: calls, encoding: .utf8)) ?? "" }
         func sitesTable() -> NSTableView? { visible(NSTableView.self).first { $0.accessibilityLabel() == "Yerd sites" } }
         func environment() throws -> EnvironmentRecord? {
@@ -439,36 +435,31 @@ import WebKit
                   "Set Up Environment copies .env from the main checkout and gives the worktree its own domain")
         try check(yerdCalls().contains("use demo-review 8.4") && yerdCalls().contains("secure demo-review")
                   && yerdCalls().contains("domain add demo-review *.demo-review.test"),
-                  "Set Up Environment links the Yerd site with PHP, HTTPS and its wildcard")
+                  "Set Up Environment links a copy of the main checkout's Yerd site with PHP, HTTPS and its wildcard")
         try check(try environment()?.sites == ["demo-review"], "The environment is saved for teardown")
         workspace.toggleSites()
-        try await wait {
-            for web in self.visible(WKWebView.self) where await self.screen(web).contains("SETUP_FOR_demo-review") { return true }
-            return false
-        }
-        try check(visible(TerminalDragButton.self).contains { $0.title == "Worktree setup" }, "Setup commands run in a visible terminal tab")
 
         // Processes (phase 2) and the environment tools behind MCP (phase 3).
         func status() -> EnvironmentStatus? { workspace.environmentStatus(at: reviewRoot) }
         func process(_ name: String) -> EnvironmentStatus.Process? { status()?.processes.first { $0.name == name } }
-        guard let webPort = try environment()?.ports["web"] else { throw WorkspaceError("The web process got no port") }
-        try check(yerdCalls().contains("proxy add demo-review-web http://127.0.0.1:\(webPort)")
-                  && (try environment()?.proxies) == ["demo-review-web"],
-                  "A process with a proxy gets a free port and a Yerd proxy on the worktree's domain")
-        try await wait { process("web")?.state == "running" && process("web")?.healthy == true }
-        try check(process("web")?.url == "https://demo-review-web.test" && process("web")?.port == webPort
-                  && visible(TerminalDragButton.self).contains { $0.title == "▶ web" },
+        guard let webPort = try environment()?.ports["demo-web"] else { throw WorkspaceError("The web process got no port") }
+        try check(yerdCalls().contains("proxy add demo-web-review http://127.0.0.1:\(webPort)")
+                  && (try environment()?.proxies) == ["demo-crashy-review", "demo-web-review"],
+                  "Each proxied app gets a free port and a Yerd proxy on the worktree's domain; one the worktree lacks is skipped")
+        try await wait { process("demo-web")?.state == "running" && process("demo-web")?.healthy == true }
+        try check(process("demo-web")?.url == "https://demo-web-review.test" && process("demo-web")?.port == webPort
+                  && visible(TerminalDragButton.self).contains { $0.title == "▶ demo-web" },
                   "A process runs in its own named tab with its port, and its health check passes")
-        try check(try workspace.processLog(at: reviewRoot, name: "web", lines: 50).contains("WEB_PORT=\(webPort)"),
+        try check(try workspace.processLog(at: reviewRoot, name: "demo-web", lines: 50).contains("WEB_PORT=\(webPort)"),
                   "The process sees its port in PORT")
         try await wait {
-            ((try? workspace.processLog(at: reviewRoot, name: "crashy", lines: 100))?.components(separatedBy: "CRASH_RUN").count ?? 0) >= 3
+            ((try? workspace.processLog(at: reviewRoot, name: "demo-crashy", lines: 100))?.components(separatedBy: "CRASH_RUN").count ?? 0) >= 5
         }
-        try check(["restarting", "running"].contains(process("crashy")?.state ?? ""), "A crashing process is restarted with a delay")
-        try workspace.restartProcess(at: reviewRoot, name: "web")
-        try check(process("web")?.state == "restarting", "restart_process restarts a process")
-        try await wait { process("web")?.state == "running" && process("web")?.healthy == true }
-        try check(try workspace.processLog(at: reviewRoot, name: "web", lines: 200).components(separatedBy: "WEB_PORT=").count >= 3,
+        try check(["restarting", "running"].contains(process("demo-crashy")?.state ?? ""), "A crashing process is restarted with a delay")
+        try workspace.restartProcess(at: reviewRoot, name: "demo-web")
+        try check(process("demo-web")?.state == "restarting", "restart_process restarts a process")
+        try await wait { process("demo-web")?.state == "running" && process("demo-web")?.healthy == true }
+        try check(try workspace.processLog(at: reviewRoot, name: "demo-web", lines: 200).components(separatedBy: "WEB_PORT=").count >= 3,
                   "read_process_log returns the output across restarts")
         var unknown = false
         do { _ = try workspace.processLog(at: reviewRoot, name: "missing", lines: 10) } catch { unknown = true }
@@ -477,14 +468,14 @@ import WebKit
         guard let supervisor = workspace.states[reviewRoot.path]?.supervisor else { throw WorkspaceError("No process supervisor") }
         supervisor.isIdle = { true }
         supervisor.tick()
-        try check(process("web")?.state == "idle", "An idle worktree's processes stop")
+        try check(process("demo-web")?.state == "idle", "An idle worktree's processes stop")
         supervisor.isIdle = { false }
         workspace.open(other)
-        try await wait { process("web")?.state == "running" }
+        try await wait { process("demo-web")?.state == "running" }
         try check(true, "Opening the worktree again starts its idle processes")
-        workspace.processAction("web", "send")
+        workspace.processAction("demo-web", "send")
         try await wait {
-            for web in self.visible(WKWebView.self) where await self.screen(web).contains("Reply=Recent output of the web process:") { return true }
+            for web in self.visible(WKWebView.self) where await self.screen(web).contains("Reply=Recent output of the demo-web process:") { return true }
             return false
         }
         try check(true, "Send Log to Claude pastes the process output into the Claude tab")
@@ -494,7 +485,7 @@ import WebKit
         guard let removal = workspace.window.attachedSheet else { throw WorkspaceError("Missing removal confirmation") }
         workspace.window.endSheet(removal, returnCode: .alertSecondButtonReturn)
         try await wait { yerdCalls().contains("unlink demo-review") && (try? environment()) == nil }
-        try check(yerdCalls().contains("proxy remove demo-review-web") && workspace.states[reviewRoot.path]?.supervisor == nil,
+        try check(yerdCalls().contains("proxy remove demo-web-review") && workspace.states[reviewRoot.path]?.supervisor == nil,
                   "Remove Environment unlinks the site and proxy, stops the processes and forgets the environment")
         workspace.shutdown(); workspace.window.orderOut(nil)
         var records = try JSONDecoder().decode([Preferences].self, from: UserDefaults.standard.data(forKey: "worktrees") ?? Data())

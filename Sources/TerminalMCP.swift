@@ -34,7 +34,6 @@ struct EnvironmentStatus: Codable, Equatable {
     let domain: String?
     let sites: [String]
     let proxies: [String]
-    let database: String?
     let processes: [Process]
 }
 
@@ -57,7 +56,7 @@ enum TerminalMCP {
              properties: ["terminal_id": ["type": "string", "format": "uuid"],
                           "tail_lines": ["type": "integer", "minimum": 1, "maximum": 500, "default": 80]],
              required: ["terminal_id"]),
-        tool("environment_status", "Show this worktree's local environment: its domain, Yerd sites and proxies, database, and each process with its state, port, URL and health."),
+        tool("environment_status", "Show this worktree's local environment: its domain, Yerd sites and proxies, and each process with its state, port, URL and health."),
         tool("read_process_log", "Read the recent output of one of this worktree's processes, such as a queue worker or dev server.",
              properties: ["name": ["type": "string", "minLength": 1, "maxLength": 80],
                           "tail_lines": ["type": "integer", "minimum": 1, "maximum": 500, "default": 80]],

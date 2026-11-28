@@ -1,10 +1,10 @@
 import AppKit
 
-/// Runs a worktree's `[process.*]` commands in their own terminal tabs, restarts them when they crash, checks their
-/// health, and stops them after the worktree has been idle.
+/// Runs a worktree's apps (each proxied app's `dev` script) in their own terminal tabs, restarts them when they
+/// crash, checks that they answer, and stops them after the worktree has been idle.
 final class ProcessSupervisor {
     struct Managed {
-        let spec: ProjectConfig.Process
+        let spec: WorktreePlan.Process
         var port: Int?
         var url: String?
         var session: UUID?
@@ -18,29 +18,18 @@ final class ProcessSupervisor {
 
     private(set) var processes: [Managed]
     let root: URL
-    let context: TemplateContext
     weak var deck: TerminalDeck?
     var onChange: (() -> Void)?
     var isIdle: () -> Bool = { false }
     private var timer: Timer?
     private var ticks = 0
-    private let order: [String]
 
-    init(root: URL, config: ProjectConfig, record: EnvironmentRecord, context: TemplateContext, deck: TerminalDeck, tld: String) {
+    init(root: URL, plan: WorktreePlan, record: EnvironmentRecord, deck: TerminalDeck, tld: String) {
         self.root = root
-        self.context = context
         self.deck = deck
-        order = config.processesInStartOrder.map(\.name)
-        processes = config.processesInStartOrder.map { spec in
-            let port = spec.port ?? record.ports[spec.name]
-            var managed = Managed(spec: spec, port: port)
-            if let template = spec.proxy {
-                var local = context; local.port = port
-                let domain = local.render(template)
-                managed.url = "https://" + (domain.hasPrefix("*.") ? String(domain.dropFirst(2)) : domain) + "." + tld
-            } else if let port {
-                managed.url = "http://127.0.0.1:\(port)"
-            }
+        processes = plan.processes.map { spec in
+            var managed = Managed(spec: spec, port: record.ports[spec.name])
+            managed.url = (spec.secure ? "https://" : "http://") + spec.proxy + "." + tld
             return managed
         }
     }
@@ -50,7 +39,7 @@ final class ProcessSupervisor {
     }
 
     func startAll() {
-        for index in processes.indices where processes[index].spec.autostart { processes[index].wanted = true; launch(index) }
+        for index in processes.indices { processes[index].wanted = true; launch(index) }
         schedule(); onChange?()
     }
 
@@ -116,19 +105,20 @@ final class ProcessSupervisor {
         processes[index].state = "running"
     }
 
-    /// The shell line for a process: its folder, `PORT`, Yerd's CA for Node and Bun, its own env, then its command.
+    /// The shell line for a process: its folder, `PORT`, Yerd's CA for Node and Bun, then its command.
     func command(for managed: Managed) -> String {
-        var local = context; local.port = managed.port
         var env: [String: String] = [:]
         if let port = managed.port { env["PORT"] = String(port) }
         let ca = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/io.yerd.Yerd/ca.cert.pem").path
         if FileManager.default.fileExists(atPath: ca) { env["NODE_EXTRA_CA_CERTS"] = ca }
-        for (key, value) in managed.spec.env { env[key] = local.render(value) }
         let folder = root.appendingPathComponent(managed.spec.cwd).path
         let exports = env.keys.sorted().map { "\($0)=" + Self.quote(env[$0]!) }.joined(separator: " ")
-        return "cd " + Self.quote(folder) + (exports.isEmpty ? "" : " && export " + exports) + " && " + local.render(managed.spec.run)
+        return "cd " + Self.quote(folder) + (exports.isEmpty ? "" : " && export " + exports) + " && " + managed.spec.run
     }
+
+    /// A worktree you have not opened for this long stops its processes; opening it starts them again.
+    static let idleTime: TimeInterval = 30 * 60
 
     static func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
@@ -161,7 +151,7 @@ final class ProcessSupervisor {
             processes[index].healthy = nil
             processes[index].failures = processes[index].failures.filter { now.timeIntervalSince($0) < 120 } + [now]
             let failures = processes[index].failures.count
-            if processes[index].spec.restart && failures <= 5 {
+            if failures <= 5 {
                 processes[index].state = "restarting"
                 processes[index].nextStart = now.addingTimeInterval(Self.backoff(after: failures))
             } else {
@@ -177,7 +167,7 @@ final class ProcessSupervisor {
     private func checkHealth() {
         let targets = processes.compactMap { managed -> (String, String)? in
             guard managed.wanted, managed.state == "running", let port = managed.port else { return nil }
-            return (managed.spec.name, "http://127.0.0.1:\(port)" + (managed.spec.health ?? ""))
+            return (managed.spec.name, "http://127.0.0.1:\(port)/")
         }
         guard !targets.isEmpty else { return }
         DispatchQueue.global().async { [weak self] in
@@ -203,13 +193,11 @@ extension Workspace {
     func startProcesses(for state: Worktree) {
         guard let record = state.prefs.environment, let deck = state.deck else { return }
         if let supervisor = state.supervisor { supervisor.resume(); return }
-        guard let (config, main) = try? ProjectConfig.load(for: state.repo.root), !config.processes.isEmpty else { return }
-        let environment = WorktreeEnvironment(root: state.repo.root, main: main, config: config, yerd: YerdClient { _ in Data() })
-        var context = environment.context(ports: record.ports)
-        if let database = record.database { context.database = database }
-        let supervisor = ProcessSupervisor(root: state.repo.root, config: config, record: record, context: context, deck: deck,
-                                           tld: "test")
-        let idle = TimeInterval(max(1, config.idleMinutes) * 60)
+        let main = WorktreePlan.mainCheckout(of: state.repo.root)
+        guard let plan = try? WorktreePlan.make(main: main, worktree: state.repo.root.lastPathComponent).available(in: state.repo.root),
+              !plan.processes.isEmpty else { return }
+        let supervisor = ProcessSupervisor(root: state.repo.root, plan: plan, record: record, deck: deck, tld: "test")
+        let idle = ProcessSupervisor.idleTime
         supervisor.isIdle = { [weak self, weak state] in
             guard let self, let state else { return false }
             return self.current !== state && Date().timeIntervalSince(state.lastActive) > idle
@@ -252,7 +240,7 @@ extension Workspace {
         guard let state = states[root.path] else { return nil }
         let record = state.prefs.environment
         return EnvironmentStatus(worktree: root.path, domain: record.map { $0.domain + ".test" }, sites: record?.sites ?? [],
-                                 proxies: record?.proxies ?? [], database: record?.database,
+                                 proxies: record?.proxies ?? [],
                                  processes: (state.supervisor?.rows ?? []).map {
                                      .init(name: $0.name, state: $0.state, port: $0.port, url: $0.url, healthy: $0.healthy)
                                  })

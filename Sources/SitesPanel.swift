@@ -8,7 +8,6 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var hasYerd = true
         var hasConfig = false
         var isMainCheckout = false
-        var offersDatabase = false
         var record: EnvironmentRecord?
         /// Folders whose sites belong to the current project, most specific first.
         var worktreeRoot: String?
@@ -27,7 +26,7 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
     let content = NSView()
     var refresh: (() -> Void)?
-    var setUp: ((DatabaseMode) -> Void)?
+    var setUp: (() -> Void)?
     var remove: (() -> Void)?
     var processAction: ((String, String) -> Void)?
     private(set) var model = Model()
@@ -37,7 +36,6 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     private let table = NSTableView()
     private let processTable = NSTableView()
     private var setUpButton: NSButton!, removeButton: NSButton!, openButton: NSButton!
-    private let databaseMode = NSPopUpButton()
     private var rows: [YerdSiteInfo] = []
     private let processHeading = label("Processes", size: 13, weight: .semibold)
     private var processScroll: NSScrollView!
@@ -49,14 +47,11 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         setUpButton = button("Set Up Environment", "wand.and.stars", target: self, action: #selector(setUpClicked))
         removeButton = button("Remove Environment", "trash", target: self, action: #selector(removeClicked))
         openButton = button("Open", "safari", target: self, action: #selector(openEnvironment))
-        databaseMode.addItems(withTitles: ["Shared database", "Own database"])
-        databaseMode.controlSize = .small
-        databaseMode.setAccessibilityLabel("Database for this worktree")
         let header = padded(stack([title, yerdState, spacer(), reload], gap: 8), x: 14, y: 10)
         let environment = padded(vertical([
             label("This worktree", size: 13, weight: .semibold),
             environmentState,
-            stack([setUpButton, databaseMode, openButton, removeButton, spacer()], gap: 6)
+            stack([setUpButton, openButton, removeButton, spacer()], gap: 6)
         ]), x: 14, y: 8)
         environmentState.maximumNumberOfLines = 3
         environmentState.lineBreakMode = .byWordWrapping
@@ -123,18 +118,16 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         if model.isMainCheckout {
             environmentState.stringValue = "This is the main checkout. Open a linked worktree to give it its own domain."
         } else if !model.hasConfig {
-            environmentState.stringValue = "Add hiterminal.toml to the main checkout to give worktrees their own environment."
+            environmentState.stringValue = "The main checkout has no .yerd.toml, so there is nothing to copy for this worktree."
         } else if let record = model.record {
-            let db = record.database.map { "own database \($0)" } ?? "shared database"
-            environmentState.stringValue = "https://\(record.domain).\(model.snapshot?.tld ?? "test") · sites \(record.sites.joined(separator: ", ")) · \(db)"
+            let names = (record.sites + record.proxies).joined(separator: ", ")
+            environmentState.stringValue = "https://\(record.domain).\(model.snapshot?.tld ?? "test") · \(names) · shared database"
         } else {
-            environmentState.stringValue = "No environment yet. Set it up to give this worktree its own domain and .env."
+            environmentState.stringValue = "No environment yet. Set it up to serve this worktree on its own domain, from the main checkout's .yerd.toml files."
         }
         let canSetUp = model.hasYerd && model.hasConfig && !model.isMainCheckout
         setUpButton.isEnabled = canSetUp
         setUpButton.title = model.record == nil ? "Set Up Environment" : "Set Up Again"
-        databaseMode.isHidden = !canSetUp || !model.offersDatabase
-        if let database = model.record?.database, !database.isEmpty { databaseMode.selectItem(at: 1) }
         removeButton.isHidden = model.record == nil
         openButton.isHidden = model.record == nil
     }
@@ -203,7 +196,7 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         NSWorkspace.shared.open(url)
     }
     @objc private func reloadClicked() { refresh?() }
-    @objc private func setUpClicked() { setUp?(databaseMode.indexOfSelectedItem == 1 && !databaseMode.isHidden ? .own : .shared) }
+    @objc private func setUpClicked() { setUp?() }
     @objc private func removeClicked() { remove?() }
     private var clickedProcess: ProcessRow? {
         let row = processTable.clickedRow >= 0 ? processTable.clickedRow : processTable.selectedRow

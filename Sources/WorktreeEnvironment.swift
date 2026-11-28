@@ -8,107 +8,90 @@ struct EnvironmentRecord: Codable, Equatable {
     var sites: [String]
     var proxies: [String] = []
     var ports: [String: Int] = [:]
-    /// Set when the worktree uses its own database instead of the shared one.
-    var database: String?
 }
 
-enum DatabaseMode: String, Codable { case shared, own }
-
-/// Gives a worktree its own environment from the main checkout's `hiterminal.toml`: copied and cloned files, `.env`
-/// values, and Yerd sites on the worktree's own domain. The database stays shared unless `own` is chosen.
+/// Gives a linked worktree its own environment, worked out from the main checkout's `.yerd.toml` files: copied
+/// `.env` files on the worktree's domains, cloned dependency folders, and Yerd sites and proxies of its own.
+/// The database stays shared.
 struct WorktreeEnvironment {
     let root: URL
     let main: URL
-    let config: ProjectConfig
+    let plan: WorktreePlan
     let yerd: YerdClient
     var tld = "test"
 
     var isMainCheckout: Bool { root.standardizedFileURL.path == main.standardizedFileURL.path }
 
-    func context(database: Bool = false, ports: [String: Int] = [:]) -> TemplateContext {
-        var context = TemplateContext(worktree: TemplateContext.slug(root.lastPathComponent))
-        context.root = root.path; context.main = main.path; context.ports = ports
-        context.domain = context.render(config.domain)
-        if database, let db = config.database { context.database = context.render(db.name) }
-        return context
-    }
-
-    /// Prepares files and Yerd sites, and returns the record plus the shell script of setup commands, which the caller
-    /// runs in a visible terminal.
-    func provision(mode: DatabaseMode = .shared, ports: [String: Int] = [:],
-                   previous: EnvironmentRecord? = nil) throws -> (EnvironmentRecord, String?) {
+    /// Prepares files, Yerd sites and proxies. `ports` gives each process its port.
+    func provision(ports: [String: Int], previous: EnvironmentRecord? = nil) throws -> EnvironmentRecord {
         guard !isMainCheckout else {
             throw WorkspaceError("The main checkout keeps its own setup. Open a linked worktree to give it an environment.")
         }
-        let own = mode == .own
-        if own && config.database == nil {
-            throw WorkspaceError("hiterminal.toml has no [worktree.database] section for a worktree database.")
+        guard !plan.isEmpty else {
+            throw WorkspaceError("The main checkout has no .yerd.toml, so there is nothing to give this worktree.")
         }
-        let context = self.context(database: own, ports: ports)
         let fm = FileManager.default
-        for path in config.copy {
+        for path in plan.copy {
             let source = main.appendingPathComponent(path), target = root.appendingPathComponent(path)
             guard !fm.fileExists(atPath: target.path), fm.fileExists(atPath: source.path) else { continue }
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.copyItem(at: source, to: target)
         }
-        for path in config.clone {
+        for path in plan.clone {
             let source = main.appendingPathComponent(path), target = root.appendingPathComponent(path)
             guard !fm.fileExists(atPath: target.path), fm.fileExists(atPath: source.path) else { continue }
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Self.clone(source, to: target)
         }
-        var files = config.env
-        if own, let db = config.database { for (file, values) in db.env { files[file, default: [:]].merge(values) { $1 } } }
-        for (path, values) in files.sorted(by: { $0.key < $1.key }) {
-            try Self.writeEnv(root.appendingPathComponent(path), values.mapValues(context.render))
+        for path in plan.copy {
+            try Self.rewrite(root.appendingPathComponent(path)) { EnvFile.swapDomains($0, plan.replacements) }
         }
-        var record = EnvironmentRecord(worktree: root.path, slug: context.worktree, domain: context.domain, sites: [],
-                                       ports: ports, database: own ? context.database : nil)
-        // Setting up again replaces what the last setup created, so a renamed domain leaves nothing behind.
+        // An app may read its port from its own .env (APP_PORT=3100) rather than PORT.
+        for process in plan.processes {
+            guard let old = process.mainPort, let port = ports[process.name] else { continue }
+            let file = root.appendingPathComponent(process.cwd).appendingPathComponent(".env")
+            try Self.rewrite(file) { Self.swapPort($0, from: old, to: port) }
+        }
         for name in previous?.sites ?? [] { try? yerd.unlink(name) }
         for name in previous?.proxies ?? [] { try? yerd.removeProxy(name) }
-        for site in config.sites {
-            let name = context.render(site.name)
-            try yerd.link(name, path: root.appendingPathComponent(site.path).path)
-            record.sites.append(name)
-            if let php = site.php { try yerd.usePHP(name, php) }
-            try yerd.secure(name)
-            for domain in site.domains.map(context.render) where domain != name {
-                try yerd.addDomain(name, domain, tld: tld)
-            }
+        var record = EnvironmentRecord(worktree: root.path, slug: plan.slug,
+                                       domain: plan.sites.first?.name ?? plan.processes.first?.proxy ?? plan.slug,
+                                       sites: [], ports: ports)
+        for site in plan.sites {
+            try yerd.link(site.name, path: site.path == "." ? root.path : root.appendingPathComponent(site.path).path)
+            record.sites.append(site.name)
+            if let php = site.php { try yerd.usePHP(site.name, php) }
+            if site.secure { try yerd.secure(site.name) }
+            for domain in site.domains { try yerd.addDomain(site.name, domain, tld: tld) }
         }
-        for process in config.processes {
-            guard let template = process.proxy, let port = process.port ?? ports[process.name] else { continue }
-            var local = context; local.port = port
-            let domain = local.render(template)
-            let name = domain.hasPrefix("*.") ? String(domain.dropFirst(2)) : domain
-            try yerd.addProxy(name, target: "http://127.0.0.1:\(port)")
-            record.proxies.append(name)
-            try yerd.secure(name)
-            if domain.hasPrefix("*.") { try yerd.addDomain(name, domain, tld: tld) }
+        for process in plan.processes {
+            guard let port = ports[process.name] else { continue }
+            try yerd.addProxy(process.proxy, target: "http://127.0.0.1:\(port)")
+            record.proxies.append(process.proxy)
+            if process.secure { try yerd.secure(process.proxy) }
+            for domain in process.domains { try yerd.addDomain(process.proxy, domain, tld: tld) }
         }
-        var commands: [String] = []
-        if own, let db = config.database { commands += [db.create, db.setup].compactMap { $0 }.map(context.render) }
-        commands += config.setup.map(context.render)
-        return (record, commands.isEmpty ? nil : Self.script(commands))
+        return record
     }
 
-    /// Removes the record's Yerd sites and proxies, and returns the script that drops its own database, if any.
-    func teardown(_ record: EnvironmentRecord) -> (errors: [String], script: String?) {
+    /// Removes the record's Yerd sites and proxies. Files in the worktree stay.
+    func teardown(_ record: EnvironmentRecord) -> [String] {
         var errors: [String] = []
         for site in record.sites { do { try yerd.unlink(site) } catch { errors.append(error.localizedDescription) } }
         for proxy in record.proxies { do { try yerd.removeProxy(proxy) } catch { errors.append(error.localizedDescription) } }
-        var script: String?
-        if let name = record.database, let drop = config.database?.drop {
-            var context = self.context(); context.database = name
-            script = Self.script([context.render(drop)])
-        }
-        return (errors, script)
+        return errors
     }
 
-    static func script(_ commands: [String]) -> String {
-        "set -e\n" + commands.joined(separator: "\n")
+    static func swapPort(_ text: String, from old: Int, to new: Int) -> String {
+        var values: [String: String] = [:]
+        for raw in text.components(separatedBy: .newlines) {
+            var body = raw.trimmingCharacters(in: .whitespaces)
+            if body.hasPrefix("export ") { body = String(body.dropFirst(7)) }
+            guard !body.hasPrefix("#"), let equals = body.firstIndex(of: "=") else { continue }
+            let key = body[..<equals].trimmingCharacters(in: .whitespaces)
+            if key.uppercased().hasSuffix("PORT"), EnvFile.value(of: key, in: raw) == String(old) { values[key] = String(new) }
+        }
+        return values.isEmpty ? text : EnvFile.merge(text, values)
     }
 
     /// Copies a folder with APFS clones, so `vendor` or `node_modules` cost no extra disk until a file changes.
@@ -121,13 +104,15 @@ struct WorktreeEnvironment {
         guard task.terminationStatus == 0 else { throw WorkspaceError("Could not clone \(source.lastPathComponent) into the worktree.") }
     }
 
-    static func writeEnv(_ url: URL, _ values: [String: String]) throws {
+    /// Rewrites a text file in place when its content changes, keeping its permissions.
+    static func rewrite(_ url: URL, _ transform: (String) -> String) throws {
+        guard let existing = try? String(contentsOf: url, encoding: .utf8) else { return }
+        let updated = transform(existing)
+        guard updated != existing else { return }
         let fm = FileManager.default
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         let permissions = (try? fm.attributesOfItem(atPath: url.path)[.posixPermissions]) as? NSNumber
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(EnvFile.merge(existing, values).utf8).write(to: url, options: .atomic)
-        try fm.setAttributes([.posixPermissions: permissions ?? NSNumber(value: 0o600)], ofItemAtPath: url.path)
+        try Data(updated.utf8).write(to: url, options: .atomic)
+        if let permissions { try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path) }
     }
 }
 

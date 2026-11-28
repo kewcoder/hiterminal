@@ -214,126 +214,181 @@ enum TOML {
     }
 }
 
-/// `hiterminal.toml` at the root of a repository's main checkout. It tells Hiterminal how to give each worktree its
-/// own environment: a domain, its `.env` values, the folders to clone from the main checkout, its Yerd sites and the
-/// processes to run.
-struct ProjectConfig: Equatable {
+/// One `.yerd.toml` in a repository's main checkout: how Yerd serves that folder.
+struct YerdProjectFile: Equatable {
+    /// The folder that holds the file, relative to the main checkout; empty for the root.
+    var folder: String
+    var name: String
+    var php: String?
+    var secure: Bool
+    /// Extra domains without the TLD, as `.yerd.toml` writes them: `*.app`, `admin-app`.
+    var domains: [String]
+    /// The upstream of a `"/"` proxy rule: the folder is an app on a port rather than a PHP site.
+    var proxy: String?
+
+    static let fileName = ".yerd.toml"
+
+    init(text: String, folder: String) throws {
+        let root = try TOML.parse(text)
+        self.folder = folder
+        name = root["name"]?.string ?? (folder.isEmpty ? "site" : URL(fileURLWithPath: folder).lastPathComponent)
+        php = root["php"]?.string
+        secure = root["secure"]?.bool ?? true
+        domains = root["domains"]?.strings ?? []
+        proxy = root["proxy_rules"]?.table?["/"]?.string
+    }
+}
+
+/// What a worktree gets, worked out from the `.yerd.toml` files of the main checkout. No other config is needed:
+/// each Yerd site gets a copy named after the worktree, `.env` files are copied with the main domains swapped for
+/// the worktree's, dependency folders are cloned, and each proxied app runs its `dev` script on a free port.
+struct WorktreePlan: Equatable {
     struct Site: Equatable {
-        var key: String
-        /// The Yerd site name in a worktree, such as `{domain}`.
         var name: String
-        /// The folder to serve, relative to the worktree root.
         var path: String
         var php: String?
-        /// Extra domains without the TLD, such as `*.{domain}`.
+        var secure: Bool
         var domains: [String]
     }
 
     struct Process: Equatable {
+        /// The main checkout's Yerd name for the app, such as `app-api`.
         var name: String
         var run: String
         var cwd: String
-        /// A fixed port. Without one, each worktree gets a free port in `{port}`.
-        var port: Int?
-        /// A domain without the TLD that Yerd proxies to the process, such as `api-{domain}` or `*.{domain}-api`.
-        var proxy: String?
-        /// A path checked over HTTP on the process port, such as `/health`.
-        var health: String?
-        var env: [String: String]
-        var autostart: Bool
-        var restart: Bool
-        var dependsOn: [String]
+        /// The worktree's Yerd proxy for the app, such as `app-api-feat-a`.
+        var proxy: String
+        var domains: [String]
+        var secure: Bool
+        /// The port the main checkout's app uses, from its proxy rule.
+        var mainPort: Int?
     }
 
-    struct Database: Equatable {
-        /// The database name for a worktree that uses its own database, such as `app_{worktree_}`.
-        var name: String
-        var create: String?
-        var setup: String?
-        var drop: String?
-        /// `.env` values per file that only apply with its own database, usually `DB_DATABASE = "{database}"`.
-        var env: [String: [String: String]]
-    }
-
-    /// The base domain of a worktree without the TLD, such as `app-{worktree}`.
-    var domain: String
-    var copy: [String]
-    var clone: [String]
-    var setup: [String]
-    /// `.env` values per file, relative to the worktree root.
-    var env: [String: [String: String]]
+    var slug: String
     var sites: [Site]
     var processes: [Process]
-    var database: Database?
-    var idleMinutes: Int
+    var copy: [String]
+    var clone: [String]
+    /// Main domains and the worktree domains that replace them in copied `.env` files, both with the TLD.
+    var replacements: [String: String]
 
-    static let fileName = "hiterminal.toml"
+    var isEmpty: Bool { sites.isEmpty && processes.isEmpty }
 
-    init(text: String) throws {
-        let root = try TOML.parse(text)
-        let worktree = root["worktree"]?.table ?? [:]
-        domain = worktree["domain"]?.string ?? "{worktree}"
-        copy = worktree["copy"]?.strings ?? []
-        clone = worktree["clone"]?.strings ?? []
-        setup = worktree["setup"]?.strings ?? []
-        env = Self.envTables(worktree["env"])
-        idleMinutes = worktree["idle_minutes"]?.integer ?? 30
-        if let table = worktree["database"]?.table {
-            database = Database(name: table["name"]?.string ?? "{worktree_}", create: table["create"]?.string,
-                                setup: table["setup"]?.string, drop: table["drop"]?.string, env: Self.envTables(table["env"]))
-        }
-        sites = (root["site"]?.table ?? [:]).sorted { $0.key < $1.key }.compactMap { key, value in
-            guard let table = value.table else { return nil }
-            return Site(key: key, name: table["name"]?.string ?? "{domain}", path: table["path"]?.string ?? ".",
-                        php: table["php"]?.string, domains: table["domains"]?.strings ?? [])
-        }
-        processes = try (root["process"]?.table ?? [:]).sorted { $0.key < $1.key }.compactMap { name, value in
-            guard let table = value.table else { return nil }
-            guard let run = table["run"]?.string, !run.isEmpty else {
-                throw WorkspaceError("hiterminal.toml: process \(name) needs a run command.")
-            }
-            let env = (table["env"]?.table ?? [:]).compactMapValues { value -> String? in
-                if let string = value.string { return string }
-                if let number = value.integer { return String(number) }
-                if let flag = value.bool { return flag ? "true" : "false" }
-                return nil
-            }
-            return Process(name: name, run: run, cwd: table["cwd"]?.string ?? ".", port: table["port"]?.integer,
-                           proxy: table["proxy"]?.string, health: table["health"]?.string, env: env,
-                           autostart: table["autostart"]?.bool ?? true, restart: table["restart"]?.bool ?? true,
-                           dependsOn: table["depends_on"]?.strings ?? [])
-        }
-        let names = Set(processes.map(\.name))
-        for process in processes {
-            for dependency in process.dependsOn where !names.contains(dependency) {
-                throw WorkspaceError("hiterminal.toml: process \(process.name) depends on unknown process \(dependency).")
-            }
-        }
+    /// Leaves out sites and apps whose folder the worktree does not have, such as an app that only exists on
+    /// another branch.
+    func available(in root: URL) -> WorktreePlan {
+        var plan = self
+        let exists = { (path: String) in FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) }
+        plan.sites = sites.filter { exists($0.path) }
+        plan.processes = processes.filter { exists($0.cwd + "/package.json") }
+        return plan
     }
 
-    private static func envTables(_ value: TOMLValue?) -> [String: [String: String]] {
-        (value?.table ?? [:]).compactMapValues { file in
-            file.table?.compactMapValues { value -> String? in
-                if let string = value.string { return string }
-                if let number = value.integer { return String(number) }
-                if let flag = value.bool { return flag ? "true" : "false" }
-                return nil
-            }
+    static func slug(_ name: String) -> String {
+        var result = "", dash = false
+        for scalar in name.lowercased().unicodeScalars {
+            if scalar.isASCII && CharacterSet.alphanumerics.contains(scalar) { result.unicodeScalars.append(scalar); dash = false }
+            else if !dash && !result.isEmpty { result.append("-"); dash = true }
         }
+        while result.hasSuffix("-") { result.removeLast() }
+        let short = String(result.prefix(30))
+        let trimmed = short.hasSuffix("-") ? String(short.dropLast()) : short
+        return trimmed.isEmpty ? "worktree" : trimmed
     }
 
-    /// Processes ordered so that each comes after the processes it depends on.
-    var processesInStartOrder: [Process] {
-        var ordered: [Process] = [], visiting = Set<String>(), done = Set<String>()
-        let byName = Dictionary(uniqueKeysWithValues: processes.map { ($0.name, $0) })
-        func visit(_ process: Process) {
-            guard !done.contains(process.name), !visiting.contains(process.name) else { return }
-            visiting.insert(process.name)
-            for dependency in process.dependsOn { if let next = byName[dependency] { visit(next) } }
-            visiting.remove(process.name); done.insert(process.name); ordered.append(process)
+    static func make(main: URL, worktree: String, tld: String = "test") throws -> WorktreePlan {
+        let slug = slug(worktree)
+        var plan = WorktreePlan(slug: slug, sites: [], processes: [], copy: [], clone: [], replacements: [:])
+        let fm = FileManager.default
+        let files = scan(main, depth: 3)
+        for file in files.filter({ $0.hasSuffix("/" + YerdProjectFile.fileName) || $0 == YerdProjectFile.fileName }) {
+            let folder = file == YerdProjectFile.fileName ? "" : String(file.dropLast(YerdProjectFile.fileName.count + 1))
+            let project = try YerdProjectFile(text: String(contentsOf: main.appendingPathComponent(file), encoding: .utf8), folder: folder)
+            let renamed = project.name + "-" + slug
+            plan.replacements[project.name + "." + tld] = renamed + "." + tld
+            var domains: [String] = []
+            for domain in project.domains {
+                let bare = domain.hasSuffix("." + tld) ? String(domain.dropLast(tld.count + 1)) : domain
+                if bare == project.name { continue }
+                if bare.hasPrefix("*.") {
+                    let base = String(bare.dropFirst(2))
+                    if base != project.name { plan.replacements[base + "." + tld] = base + "-" + slug + "." + tld }
+                    domains.append("*." + (base == project.name ? renamed : base + "-" + slug))
+                } else {
+                    plan.replacements[bare + "." + tld] = bare + "-" + slug + "." + tld
+                    domains.append(bare + "-" + slug)
+                }
+            }
+            if project.proxy != nil {
+                let manifest = main.appendingPathComponent(folder).appendingPathComponent("package.json")
+                guard let data = try? Data(contentsOf: manifest),
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      (json["scripts"] as? [String: Any])?["dev"] != nil else { continue }
+                plan.processes.append(Process(name: project.name, run: runner(main.appendingPathComponent(folder)) + " dev",
+                                              cwd: folder.isEmpty ? "." : folder, proxy: renamed, domains: domains,
+                                              secure: project.secure, mainPort: project.proxy.flatMap { URL(string: $0)?.port }))
+            } else {
+                plan.sites.append(Site(name: renamed, path: folder.isEmpty ? "." : folder, php: project.php,
+                                       secure: project.secure, domains: domains))
+            }
         }
-        processes.forEach(visit)
-        return ordered
+        for file in files where URL(fileURLWithPath: file).lastPathComponent == ".env" { plan.copy.append(file) }
+        for file in files {
+            let name = URL(fileURLWithPath: file).lastPathComponent
+            let parent = (file as NSString).deletingLastPathComponent
+            let sibling = parent.isEmpty ? "" : parent + "/"
+            if name == "composer.json", fm.fileExists(atPath: main.appendingPathComponent(sibling + "vendor").path) {
+                plan.clone.append(sibling + "vendor")
+            }
+            if name == "package.json", fm.fileExists(atPath: main.appendingPathComponent(sibling + "node_modules").path) {
+                plan.clone.append(sibling + "node_modules")
+            }
+        }
+        plan.copy.sort(); plan.clone.sort()
+        return plan
+    }
+
+    /// The package manager a folder uses, from its lock file.
+    static func runner(_ folder: URL) -> String {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: folder.appendingPathComponent("bun.lock").path)
+            || fm.fileExists(atPath: folder.appendingPathComponent("bun.lockb").path) { return "bun run" }
+        if fm.fileExists(atPath: folder.appendingPathComponent("pnpm-lock.yaml").path) { return "pnpm run" }
+        if fm.fileExists(atPath: folder.appendingPathComponent("yarn.lock").path) { return "yarn run" }
+        return "npm run"
+    }
+
+    /// Files up to `depth` folders below the main checkout, skipping dependency, build and Git folders.
+    static func scan(_ main: URL, depth: Int) -> [String] {
+        let skip: Set<String> = [".git", "node_modules", "vendor", "build", "dist", "storage", ".nuxt", ".output", "target", "public"]
+        var result: [String] = []
+        func walk(_ relative: String, _ level: Int) {
+            let url = relative.isEmpty ? main : main.appendingPathComponent(relative)
+            guard let entries = try? FileManager.default.contentsOfDirectory(atPath: url.path) else { return }
+            for entry in entries.sorted() {
+                let path = relative.isEmpty ? entry : relative + "/" + entry
+                var directory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: main.appendingPathComponent(path).path, isDirectory: &directory) else { continue }
+                if directory.boolValue {
+                    if level < depth && !skip.contains(entry) { walk(path, level + 1) }
+                } else {
+                    result.append(path)
+                }
+            }
+        }
+        walk("", 0)
+        return result
+    }
+
+    /// Swaps every main domain in a dotenv value for the worktree's, also inside URLs and subdomains, but never inside
+    /// a longer name: with `app.test` mapped, `my-app.test` stays.
+    static func swapDomains(in value: String, _ replacements: [String: String]) -> String {
+        var text = value
+        for (from, to) in replacements.sorted(by: { $0.key.count > $1.key.count }) {
+            let pattern = "(?<![A-Za-z0-9-])" + NSRegularExpression.escapedPattern(for: from) + "(?![A-Za-z0-9-])"
+            text = text.replacingOccurrences(of: pattern, with: NSRegularExpression.escapedTemplate(for: to), options: .regularExpression)
+        }
+        return text
     }
 
     /// The main checkout of the repository that holds `root`: the folder above the shared `.git` directory.
@@ -343,56 +398,6 @@ struct ProjectConfig: Equatable {
         }
         let url = URL(fileURLWithPath: common, isDirectory: true).resolvingSymlinksInPath()
         return url.lastPathComponent == ".git" ? url.deletingLastPathComponent().standardizedFileURL : root
-    }
-
-    /// The config for a worktree, read from the main checkout so an uncommitted file applies to every worktree.
-    static func load(for root: URL) throws -> (config: ProjectConfig, main: URL)? {
-        let main = mainCheckout(of: root)
-        for folder in [main, root] {
-            let file = folder.appendingPathComponent(fileName)
-            if FileManager.default.fileExists(atPath: file.path) {
-                return (try ProjectConfig(text: String(contentsOf: file, encoding: .utf8)), main)
-            }
-        }
-        return nil
-    }
-}
-
-/// Fills `{worktree}`, `{worktree_}`, `{domain}`, `{database}`, `{port}` and `{port:name}` in config values.
-struct TemplateContext {
-    var worktree: String
-    var domain: String = ""
-    var database: String = ""
-    var ports: [String: Int] = [:]
-    var port: Int?
-    var root: String = ""
-    var main: String = ""
-
-    init(worktree: String) { self.worktree = worktree }
-
-    static func slug(_ name: String) -> String {
-        var result = "", dash = false
-        for scalar in name.lowercased().unicodeScalars {
-            if scalar.isASCII && CharacterSet.alphanumerics.contains(scalar) { result.unicodeScalars.append(scalar); dash = false }
-            else if !dash && !result.isEmpty { result.append("-"); dash = true }
-        }
-        while result.hasSuffix("-") { result.removeLast() }
-        let short = String(result.prefix(40))
-        let trimmed = short.hasSuffix("-") ? String(short.dropLast()) : short
-        return trimmed.isEmpty ? "worktree" : trimmed
-    }
-
-    func render(_ template: String) -> String {
-        var text = template
-            .replacingOccurrences(of: "{worktree_}", with: worktree.replacingOccurrences(of: "-", with: "_"))
-            .replacingOccurrences(of: "{worktree}", with: worktree)
-            .replacingOccurrences(of: "{domain}", with: domain)
-            .replacingOccurrences(of: "{database}", with: database)
-            .replacingOccurrences(of: "{root}", with: root)
-            .replacingOccurrences(of: "{main}", with: main)
-        if let port { text = text.replacingOccurrences(of: "{port}", with: String(port)) }
-        for (name, value) in ports { text = text.replacingOccurrences(of: "{port:\(name)}", with: String(value)) }
-        return text
     }
 }
 
@@ -420,6 +425,22 @@ enum EnvFile {
             for key in remaining.keys.sorted() { lines.append(key + "=" + quote(remaining[key]!)) }
         }
         return lines.joined(separator: newline) + newline
+    }
+
+    /// Rewrites the values that mention a main domain, keeping every other line exactly as it was.
+    static func swapDomains(_ text: String, _ replacements: [String: String]) -> String {
+        let newline = text.contains("\r\n") ? "\r\n" : "\n"
+        var values: [String: String] = [:]
+        for raw in text.components(separatedBy: newline) {
+            var body = raw.trimmingCharacters(in: .whitespaces)
+            if body.hasPrefix("export ") { body = String(body.dropFirst(7)) }
+            guard !body.hasPrefix("#"), let equals = body.firstIndex(of: "=") else { continue }
+            let key = body[..<equals].trimmingCharacters(in: .whitespaces)
+            guard let value = value(of: key, in: raw) else { continue }
+            let swapped = WorktreePlan.swapDomains(in: value, replacements)
+            if swapped != value { values[key] = swapped }
+        }
+        return values.isEmpty ? text : merge(text, values)
     }
 
     static func value(of key: String, in text: String) -> String? {

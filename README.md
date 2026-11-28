@@ -59,54 +59,24 @@ A window opened with **Open in New Window** starts fresh Claude tabs and does no
 
 ## Give each worktree its own environment
 
-Several agents can work in worktrees of the same repository and test the app side by side. Each worktree gets its own domain, `.env` values and processes; the database stays shared unless you choose otherwise. Hiterminal drives [Yerd](https://yerd.app) through its command line for local DNS, HTTPS and PHP, so install Yerd and run `sudo yerd elevate` once.
+Several agents can work in worktrees of the same repository and test the app side by side. Each worktree gets its own domains, `.env` values and app processes; the database stays shared. Hiterminal drives [Yerd](https://yerd.app) through its command line for local DNS, HTTPS and PHP, so install Yerd and run `sudo yerd elevate` once.
 
-Add `hiterminal.toml` to the root of the repository's main checkout. It does not need to be committed: every worktree reads it from the main checkout.
+There is nothing to configure. Hiterminal reads the `.yerd.toml` files the main checkout already has (in its root and up to three folders down) and gives a worktree named `feat-a`:
 
-```toml
-[worktree]
-domain = "app-{worktree}"                 # a worktree named feat-a is served at app-feat-a.test
-copy = [".env"]                           # copied from the main checkout when missing
-clone = ["vendor", "node_modules"]        # APFS clones, so they take no extra disk until changed
-setup = ["php artisan config:clear"]      # runs in a visible tab after setup
-idle_minutes = 30                         # processes of a worktree you left stop after this long
+| In the main checkout | In the worktree |
+|---|---|
+| A site `.yerd.toml` with `name = "app"` and `domains = ["*.app", "app-admin"]` | A Yerd site `app-feat-a` with `*.app-feat-a.test` and `app-admin-feat-a.test`, the same PHP version and HTTPS |
+| A `.yerd.toml` with a `"/"` proxy rule, beside a `package.json` that has a `dev` script | The `dev` script running in its own tab with a free port in `PORT`, behind a Yerd proxy `<name>-feat-a.test` |
+| Every `.env` file | Copied, with each main domain swapped for the worktree's: `https://api.app.test` becomes `https://api.app-feat-a.test`. In a proxied app's `.env`, a `…PORT` key set to the main port gets the new port |
+| `vendor/` beside `composer.json`, `node_modules/` beside `package.json` | APFS clones, which take no extra disk until a file changes |
 
-[worktree.env.".env"]
-APP_URL = "https://{domain}.test"
-SESSION_DOMAIN = ".{domain}.test"
-REDIS_CACHE_PREFIX = "{worktree}:cache:"
-REDIS_QUEUE_PREFIX = "{worktree}:queue:"
+Open a linked worktree, choose **Sites** in the toolbar (⌘3), and click **Set Up Environment**. Files the worktree already has are kept. Hiterminal restarts an app that crashes, with a growing delay, checks that it answers on its port, and stops the apps of a worktree you have not opened for 30 minutes; opening the worktree starts them again. Right-click a process to start, stop or restart it, show its log, or paste its recent output into the Claude Code tab.
 
-[worktree.database]                      # optional: offers "Own database" at setup
-name = "app_{worktree_}"
-create = "mysql -uroot -e 'CREATE DATABASE IF NOT EXISTS {database}'"
-setup = "php artisan migrate --seed"
-drop = "mysql -uroot -e 'DROP DATABASE IF EXISTS {database}'"
-env = { ".env" = { DB_DATABASE = "{database}" } }
+What Hiterminal cannot work out from `.yerd.toml` stays yours to run in the worktree's shell: build steps (such as a frontend whose domain is compiled in), separate cache or queue prefixes, and apps that ignore `PORT`.
 
-[site.app]
-path = "public"
-php = "8.4"
-domains = ["*.{domain}"]
+**Sites** also lists every Yerd site with its URL, what it serves, and whether its upstream answers. **Remove Environment** unlinks the worktree's sites and proxies and stops its processes; the files in the worktree stay. When a worktree is deleted outside Hiterminal, its sites are unlinked the next time the app starts. The main checkout is never changed.
 
-[process.queue]
-run = "php artisan queue:work"
-
-[process.vite]
-run = "npm run dev -- --host 127.0.0.1 --port {port} --strictPort"
-proxy = "{domain}-vite"                   # https://app-feat-a-vite.test
-health = "/"
-env = { NODE_ENV = "development" }
-depends_on = ["queue"]
-```
-
-Templates fill `{worktree}` (the worktree folder as a DNS-safe name), `{worktree_}` (with underscores), `{domain}`, `{database}`, `{port}` (a free port for the process, or its fixed `port`) and `{port:name}`.
-
-Open a linked worktree, choose **Sites** in the toolbar (⌘3), and click **Set Up Environment**. Hiterminal copies and clones the listed files, writes the `.env` values, links the Yerd sites and proxies, runs the setup commands in a visible tab, and starts the processes in their own tabs. It restarts a process that crashes, with a growing delay, checks `health` over HTTP, and stops the processes of a worktree you have not opened for `idle_minutes`; opening the worktree starts them again. Right-click a process to start, stop or restart it, show its log, or paste its recent output into the Claude Code tab.
-
-**Sites** also lists every Yerd site with its URL, what it serves, and whether its upstream answers. **Remove Environment** unlinks the worktree's sites and proxies, stops its processes and drops its own database; the files in the worktree stay. When a worktree is deleted outside Hiterminal, its sites are unlinked the next time the app starts. The main checkout is never changed: it keeps its own Yerd setup.
-
-The MCP server also offers `environment_status`, `read_process_log` and `restart_process`, so Claude Code can find its worktree's URLs and read a failing worker's output itself.
+The MCP server also offers `environment_status`, `read_process_log` and `restart_process`, so Claude Code can find its worktree's URLs and read a failing app's output itself.
 
 ## Connect Claude Code to Chrome
 
