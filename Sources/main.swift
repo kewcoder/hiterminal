@@ -25,12 +25,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleTerminalRequest(_ request: TerminalRequest, repo: GitRepository) -> TerminalResponse {
         do {
-            let workspaces = [workspace!]
+            let workspaces = workspace.allWindows
+            let owner = workspace.owner(of: repo.root.path)
+            workspace.touch(repo.root)
             switch request.action {
             case "run_in_terminal":
                 try TerminalMCP.validateCommand(request.command, title: request.title)
                 guard let command = request.command else { throw WorkspaceError("Missing terminal command.") }
-                let target = workspace!
+                let target = owner
                 let title = request.title?.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let record = target.runTerminalCommand(command, title: title?.isEmpty == false ? title : nil, in: repo) else {
                     throw WorkspaceError("Could not open a terminal for this worktree.")
@@ -55,13 +57,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let name = request.name, let tail = request.tailLines, (1...500).contains(tail) else {
                     throw WorkspaceError("Provide a process name and tail_lines between 1 and 500.")
                 }
-                let target = workspaces.first { $0.states[repo.root.path] != nil } ?? workspace!
-                return TerminalResponse(text: try target.processLog(at: repo.root, name: name, lines: tail))
+                return TerminalResponse(text: try owner.processLog(at: repo.root, name: name, lines: tail))
             case "restart_process":
                 guard let name = request.name else { throw WorkspaceError("Provide a process name.") }
-                let target = workspaces.first { $0.states[repo.root.path] != nil } ?? workspace!
-                try target.restartProcess(at: repo.root, name: name)
-                return TerminalResponse(environment: target.environmentStatus(at: repo.root))
+                try owner.restartProcess(at: repo.root, name: name)
+                return TerminalResponse(environment: owner.environmentStatus(at: repo.root))
             default:
                 throw WorkspaceError("Unknown terminal action.")
             }
@@ -73,9 +73,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         workspace = Workspace()
         bind(workspace)
+        workspace.onSeparateWindow = { [weak self] window in self?.bind(window) }
         workspace.closeMainWindow = { [weak self] in
             guard let self else { return }
-            NSApp.terminate(nil)
+            if self.workspace.separateWindows.isEmpty { NSApp.terminate(nil) } else { self.workspace.window.orderOut(nil) }
         }
         let main = NSMenu()
         func menu(_ name: String) -> NSMenu {

@@ -8,6 +8,8 @@ struct EnvironmentRecord: Codable, Equatable {
     var sites: [String]
     var proxies: [String] = []
     var ports: [String: Int] = [:]
+    /// Yerd's top-level domain when the environment was set up. Records from before it was kept used `test`.
+    var tld: String?
 }
 
 /// Gives a linked worktree its own environment, worked out from the main checkout's `.yerd.toml` files: copied
@@ -56,7 +58,7 @@ struct WorktreeEnvironment {
         for name in previous?.proxies ?? [] { try? yerd.removeProxy(name) }
         var record = EnvironmentRecord(worktree: root.path, slug: plan.slug,
                                        domain: plan.sites.first?.name ?? plan.processes.first?.proxy ?? plan.slug,
-                                       sites: [], ports: ports)
+                                       sites: [], ports: ports, tld: tld)
         for site in plan.sites {
             try yerd.link(site.name, path: site.path == "." ? root.path : root.appendingPathComponent(site.path).path)
             record.sites.append(site.name)

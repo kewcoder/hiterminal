@@ -22,6 +22,7 @@ final class Worktree {
     var branch = ""
     var supervisor: ProcessSupervisor?
     var lastActive = Date()
+    var activity = ClaudeActivity()
     init(_ repo: GitRepository, _ prefs: Preferences) { self.repo = repo; self.prefs = prefs }
 }
 
@@ -56,14 +57,27 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                                                 trackingMode: .selectOne, target: nil, action: nil)
     private var welcome: NSView!, terminalPage: NSView!
     private var toolbarDelegate: ToolbarItems!
-    var hasDirtyDrafts: Bool { states.values.contains { $0.drafts.values.contains { $0.dirty } } }
+    var hasDirtyDrafts: Bool {
+        states.values.contains { $0.drafts.values.contains { $0.dirty } } || separateWindows.values.contains { $0.hasDirtyDrafts }
+    }
 
-    override init() {
+    /// A separate window shows one worktree, moved out of the main window, without Projects. The main window keeps the
+    /// project list and every setting; a separate window hands its worktree's preferences to it.
+    let separate: Bool
+    private weak var mainWindow: Workspace?
+    /// The main window's separate windows, by worktree path. A worktree lives in one window at a time.
+    private(set) var separateWindows: [String: Workspace] = [:]
+    /// Called with each new separate window, so the app can point its menu commands at it.
+    var onSeparateWindow: ((Workspace) -> Void)?
+    private var didClose: (() -> Void)?
+
+    init(separate: Bool = false) {
+        self.separate = separate
         super.init()
-        window.title = "Hiterminal"; window.titleVisibility = .hidden
+        window.title = "Hiterminal"; window.titleVisibility = separate ? .visible : .hidden
         window.isRestorable = false; window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 760, height: 440)
-        window.setFrameAutosaveName("ClaudeWorkspace.Main")
+        if !separate { window.setFrameAutosaveName("ClaudeWorkspace.Main") }
         if window.frame.origin == .zero { window.center() }
         window.delegate = self
         panelTabs.selectedSegmentBezelColor = .controlAccentColor
@@ -80,6 +94,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         update.contentTintColor = .controlAccentColor
         update.setAccessibilityLabel("Update Hiterminal")
         updateButton = update
+        toggle.isHidden = separate
         let controls: [NSView] = [toggle, panelTabs, update]
         toolbarDelegate = ToolbarItems(controls: stack(controls, gap: 5))
         let toolbar = NSToolbar(identifier: "WorkspaceToolbar"); toolbar.delegate = toolbarDelegate
@@ -111,7 +126,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             sidebar.leadingAnchor.constraint(equalTo: body.leadingAnchor)
         ])
         sidebarLeading = main.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 1)
-        setProjectsHidden(UserDefaults.standard.bool(forKey: "projectsHidden"))
+        setProjectsHidden(separate || UserDefaults.standard.bool(forKey: "projectsHidden"))
         stage.wantsLayer = true; stage.layer?.backgroundColor = graphite.cgColor
         terminalPage = NSView()
         pin(terminalPage, in: stage)
@@ -124,10 +139,104 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         diff.refresh = { [weak self] in self?.scheduleRefresh(immediate: true) }
         files.select = { [weak self] path in self?.openFile(path) }
         files.dirty = { [weak self] path in self?.current?.drafts[path]?.dirty == true }
-        if let data = UserDefaults.standard.data(forKey: "worktrees"),
-           let records = try? JSONDecoder().decode([Preferences].self, from: data) { saved = records }
+        saved = Self.savedProjects()
+        guard !separate else { redraw(); return }
         removeOrphanedEnvironments()
         refreshSidebar(); redraw()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.trackActivity() }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private static func savedProjects() -> [Preferences] {
+        guard let data = UserDefaults.standard.data(forKey: "worktrees"),
+              let records = try? JSONDecoder().decode([Preferences].self, from: data) else { return [] }
+        return records
+    }
+
+    // MARK: Separate windows
+
+    /// The window that holds the worktree at `path`: a separate window, or this main window.
+    func owner(of path: String) -> Workspace { separateWindows.values.first { $0.states[path] != nil } ?? self }
+    var allWindows: [Workspace] { [self] + separateWindows.values }
+
+    /// Moves the worktree, with its running terminals and processes, into a window of its own, or brings that window
+    /// forward when it already has one.
+    func openInNewWindow(_ path: String) {
+        guard !separate else { return }
+        if let existing = separateWindows[path] { existing.present(restore: false); return }
+        guard let repo = states[path]?.repo ?? (try? GitRepository(folder: URL(fileURLWithPath: path))) else { return }
+        let target = Workspace(separate: true)
+        target.mainWindow = self
+        separateWindows[path] = target
+        onSeparateWindow?(target)
+        target.didClose = { [weak self, weak target] in
+            guard let self, let target else { return }
+            self.separateWindows.removeValue(forKey: path)
+            if let state = target.release(path) { self.adopt(state) } else { self.refreshSidebar() }
+        }
+        if let state = release(path) { target.adopt(state) } else { target.open(repo) }
+        target.window.setFrame(window.frame, display: false)
+        target.window.setFrameTopLeftPoint(target.window.cascadeTopLeft(from: NSPoint(x: window.frame.minX, y: window.frame.maxY)))
+        target.present(restore: false)
+        refreshSidebar()
+    }
+
+    /// Takes the worktree out of this window, keeping its terminals and processes running, and shows another one.
+    private func release(_ path: String) -> Worktree? {
+        guard let state = states.removeValue(forKey: path) else { return nil }
+        if let deck = state.deck { state.prefs.claudeTabs = deck.savedClaudeTabs() }
+        state.deck?.content.removeFromSuperview()
+        absorb(state.prefs)
+        if state === current {
+            if separate { current = nil } else { leaveCurrent(near: rows.firstIndex { saved[$0.index].path == path } ?? 0) }
+        }
+        updateDockBadge()
+        return state
+    }
+
+    /// Puts a worktree from another window into this one. The main window keeps it in the background; a separate
+    /// window shows it.
+    private func adopt(_ state: Worktree) {
+        let path = state.repo.root.path
+        states[path] = state
+        if let index = saved.firstIndex(where: { $0.path == path }) { saved[index] = state.prefs } else { saved.append(state.prefs) }
+        if let deck = state.deck {
+            pin(deck.content, in: terminalPage)
+            deck.content.isHidden = true
+        }
+        wireDeck(of: state)
+        wireSupervisor(of: state)
+        if separate || current == nil { open(state.repo) } else { persist(); refreshSidebar() }
+    }
+
+    /// Records a worktree's preferences from a separate window in the main window's project list.
+    private func absorb(_ prefs: Preferences) {
+        guard !separate else { mainWindow?.absorb(prefs); return }
+        guard let index = saved.firstIndex(where: { $0.path == prefs.path }) else { return }
+        saved[index] = prefs
+        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: "worktrees") }
+    }
+
+    /// After the shown worktree leaves this window: shows the nearest worktree still here, or the welcome view.
+    private func leaveCurrent(near row: Int) {
+        current?.deck?.content.isHidden = true
+        current = nil
+        rows = ProjectTree.rows(saved.map(\.path), main: ProjectTree.mainCheckout)
+        let here = rows.indices.filter {
+            let path = saved[rows[$0].index].path
+            return separateWindows[path] == nil && (states[path] != nil || FileManager.default.fileExists(atPath: path))
+        }
+        if let next = here.min(by: { abs($0 - row) < abs($1 - row) }) {
+            let path = saved[rows[next].index].path
+            if let repo = states[path]?.repo ?? (try? GitRepository(folder: URL(fileURLWithPath: path))) { open(repo); return }
+        }
+        watcher = nil
+        pending?.cancel()
+        request += 1
+        window.title = "Hiterminal"
+        window.representedURL = nil
+        redraw()
+        refreshSidebar()
     }
 
     func present(restore: Bool = true) {
@@ -155,6 +264,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     @objc func openPanel() {
+        if let mainWindow { mainWindow.present(restore: false); mainWindow.openPanel(); return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
         panel.prompt = "Open Project"; panel.message = "Choose a Git repository or worktree."
@@ -174,28 +284,43 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
     }
 
-    func open(_ repo: GitRepository, startWithClaude: Bool = true) {
+    /// The worktree's state and terminals, kept in Projects. Terminals created here stay hidden until it is opened.
+    @discardableResult
+    private func prepare(_ repo: GitRepository, startWithClaude: Bool) -> Worktree {
         let path = repo.root.path
-        if states[path] == nil {
-            let prefs = saved.first { $0.path == path } ?? Preferences(path: path)
-            let state = Worktree(repo, prefs); states[path] = state
-        }
-        current?.lastActive = Date()
-        current = states[path]
-        guard let state = current else { return }
-        state.lastActive = Date()
+        let state = states[path] ?? Worktree(repo, saved.first { $0.path == path } ?? Preferences(path: path))
+        states[path] = state
         if !saved.contains(where: { $0.path == path }) { saved.append(state.prefs) }
         if state.deck == nil {
             let restore = (state.prefs.claudeTabs ?? []).filter { ClaudeHistory.isSessionID($0.session) }
             let deck = TerminalDeck(root: repo.root, startWithClaude: startWithClaude, restore: restore)
             state.deck = deck; pin(deck.content, in: terminalPage)
+            deck.content.isHidden = state !== current
             state.prefs.claudeTabs = deck.savedClaudeTabs()
-            deck.onChange = { [weak self, weak state, weak deck] in
-                guard let self, let state, let deck else { return }
-                state.prefs.claudeTabs = deck.savedClaudeTabs()
-                self.persist()
-            }
+            wireDeck(of: state)
         }
+        return state
+    }
+
+    private func wireDeck(of state: Worktree) {
+        state.deck?.onChange = { [weak self, weak state] in
+            guard let self, let state, let deck = state.deck else { return }
+            state.prefs.claudeTabs = deck.savedClaudeTabs()
+            self.persist()
+        }
+    }
+
+    func open(_ repo: GitRepository, startWithClaude: Bool = true) {
+        if let other = separateWindows[repo.root.path] { other.present(restore: false); refreshSidebar(); return }
+        if separate, let current, current.repo.root != repo.root, let mainWindow {
+            mainWindow.open(repo, startWithClaude: startWithClaude); mainWindow.present(restore: false); return
+        }
+        current?.lastActive = Date()
+        let state = prepare(repo, startWithClaude: startWithClaude)
+        current = state
+        state.lastActive = Date()
+        state.activity.seen()
+        updateDockBadge()
         for other in states.values { other.deck?.content.isHidden = other !== state }
         watcher = ChangeWatch(paths: repo.watchPaths) { [weak self] in self?.scheduleRefresh() }
         window.title = "\(repo.root.lastPathComponent) — Hiterminal"
@@ -205,11 +330,50 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if state.prefs.environment != nil { startProcesses(for: state) }
     }
 
+    /// A command from Claude Code over MCP. It opens in the worktree's own terminals without switching the window to
+    /// that worktree, so a Claude Code session in one worktree never takes the screen from another.
     func runTerminalCommand(_ command: String, title: String?, in repo: GitRepository) -> TerminalRecord? {
-        if current?.repo.root != repo.root { open(repo, startWithClaude: false) }
-        showPanel(.terminal)
-        present(restore: false)
-        return current?.deck?.runCommand(command, title: title)
+        if let other = separateWindows[repo.root.path] { return other.runTerminalCommand(command, title: title, in: repo) }
+        guard current != nil else {
+            open(repo, startWithClaude: false)
+            showPanel(.terminal)
+            return current?.deck?.runCommand(command, title: title)
+        }
+        let known = saved.contains { $0.path == repo.root.path }
+        let state = prepare(repo, startWithClaude: false)
+        if state === current { showPanel(.terminal) }
+        if !known { persist(); refreshSidebar() }
+        return state.deck?.runCommand(command, title: title)
+    }
+
+    /// Claude Code used this worktree's tools: it counts as activity, and processes stopped for idle time start again.
+    func touch(_ root: URL) {
+        if let other = separateWindows[root.path] { other.touch(root); return }
+        guard let state = states[root.path] else { return }
+        state.lastActive = Date()
+        if state.supervisor?.processes.contains(where: { $0.idle }) == true { startProcesses(for: state) }
+    }
+
+    /// Updates each worktree's Claude activity once a second, and the sidebar rows and Dock badge that show it.
+    private func trackActivity() {
+        let now = Date()
+        var changed = IndexSet()
+        for (path, state) in states {
+            guard let deck = state.deck else { continue }
+            let watched = state === current && window.isVisible
+            let shown = state.activity.update(lastOutput: deck.lastClaudeOutput, now: now, watched: watched)
+            if state.activity.working { state.lastActive = now }
+            if shown, let row = rows.firstIndex(where: { saved[$0.index].path == path }) { changed.insert(row) }
+        }
+        guard !changed.isEmpty else { return }
+        projects.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+        updateDockBadge()
+    }
+
+    private func updateDockBadge() {
+        guard !separate else { return }
+        let waiting = states.values.filter { $0.activity.attention }.count
+        NSApp.dockTile.badgeLabel = waiting > 0 ? String(waiting) : nil
     }
 
     func commandRecords(at root: URL, id: UUID? = nil, tailLines: Int? = nil) -> [TerminalRecord] {
@@ -223,6 +387,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     func persist() {
+        if separate { states.values.forEach { absorb($0.prefs) }; return }
         for state in states.values {
             if let index = saved.firstIndex(where: { $0.path == state.repo.root.path }) { saved[index] = state.prefs }
         }
@@ -278,6 +443,9 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let newWorkspace = NSMenuItem(title: "New Workspace…", action: #selector(newWorkspaceFromSelected), keyEquivalent: "")
         newWorkspace.target = self
         projectMenu.addItem(newWorkspace)
+        let newWindow = NSMenuItem(title: "Open in New Window", action: #selector(openSelectedInNewWindow), keyEquivalent: "")
+        newWindow.target = self
+        projectMenu.addItem(newWindow)
         projectMenu.addItem(.separator())
         let remove = NSMenuItem(title: "Remove from Projects", action: #selector(removeSelectedProject), keyEquivalent: "")
         remove.target = self
@@ -302,6 +470,11 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var contextProjectRow: Int? {
         let row = projects.clickedRow >= 0 ? projects.clickedRow : projects.selectedRow
         return rows.indices.contains(row) ? row : nil
+    }
+
+    @objc private func openSelectedInNewWindow() {
+        guard let row = contextProjectRow else { return }
+        openInNewWindow(saved[rows[row].index].path)
     }
 
     @objc private func newWorkspaceFromSelected() {
@@ -350,8 +523,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                 guard let self else { return }
                 switch result {
                 case .success(let folder):
-                    self.open(folder)
-                    if ready { self.setUpEnvironment() }
+                    let target = self.mainWindow ?? self
+                    target.open(folder)
+                    target.present(restore: false)
+                    if ready { target.setUpEnvironment() }
                     completion?(folder)
                 case .failure(let error):
                     let alert = NSAlert(); alert.messageText = "Could not create the workspace"
@@ -362,22 +537,29 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
     }
 
-    /// Remove from Projects. A worktree with an environment also loses it: its processes stop and its Yerd sites and
-    /// proxies are unlinked, since nothing would be left to tear them down later. The folder and branch stay.
+    /// Remove from Projects takes everything Hiterminal runs for the worktree with it: its terminals close, and an
+    /// environment is torn down (processes stop, Yerd sites and proxies are unlinked), since nothing would be left to
+    /// do it later. It asks first when that stops something. The folder, its branch and its Claude Code chats stay.
     @objc private func removeSelectedProject() {
         guard let row = contextProjectRow else { return }
         let path = saved[rows[row].index].path
-        guard let record = states[path]?.prefs.environment ?? saved[rows[row].index].environment else {
-            removeProject(path); return
+        separateWindows[path]?.window.close()
+        let record = states[path]?.prefs.environment ?? saved[rows[row].index].environment
+        let claudeTabs = states[path]?.deck?.openClaudeTabs ?? 0
+        var effects: [String] = []
+        if claudeTabs > 0 { effects.append(claudeTabs == 1 ? "closes its Claude Code tab" : "closes its \(claudeTabs) Claude Code tabs") }
+        if states[path]?.drafts.values.contains(where: { $0.dirty }) == true { effects.append("discards its unsaved file changes") }
+        if let record {
+            effects.append("stops its processes and unlinks \((record.sites + record.proxies).joined(separator: ", ")) from Yerd")
         }
+        guard !effects.isEmpty else { removeProject(path); return }
         let alert = NSAlert()
         alert.messageText = "Remove \(URL(fileURLWithPath: path).lastPathComponent) from Projects?"
-        alert.informativeText = "This also stops its processes and unlinks \((record.sites + record.proxies).joined(separator: ", "))"
-            + " from Yerd. The folder and its branch stay."
+        alert.informativeText = "This " + effects.joined(separator: ", ") + ". The folder, its branch and its Claude Code chats stay."
         alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Remove")
         alert.beginSheetModal(for: window) { [weak self] answer in
             guard let self, answer == .alertSecondButtonReturn else { return }
-            self.tearDown(record, root: URL(fileURLWithPath: path, isDirectory: true), state: self.states[path])
+            if let record { self.tearDown(record, root: URL(fileURLWithPath: path, isDirectory: true), state: self.states[path]) }
             self.removeProject(path)
         }
     }
@@ -386,26 +568,13 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         guard let index = saved.firstIndex(where: { $0.path == path }) else { return }
         let row = rows.firstIndex { $0.index == index } ?? 0
         let removed = saved.remove(at: index)
-        if removed.path == current?.repo.root.path {
-            current?.deck?.content.isHidden = true
-            current = nil
-            rows = ProjectTree.rows(saved.map(\.path), main: ProjectTree.mainCheckout)
-            if !rows.isEmpty {
-                let next = saved[rows[min(row, rows.count - 1)].index]
-                if let repo = states[next.path]?.repo ?? (try? GitRepository(folder: URL(fileURLWithPath: next.path))) {
-                    open(repo)
-                    return
-                }
-            }
-            watcher = nil
-            pending?.cancel()
-            request += 1
-            window.title = "Hiterminal"
-            window.representedURL = nil
-            redraw()
+        if let state = states.removeValue(forKey: path) {
+            stopProcesses(for: state)
+            state.deck?.stop(); state.deck?.content.removeFromSuperview(); state.deck = nil
         }
+        updateDockBadge()
         persist()
-        refreshSidebar()
+        if removed.path == current?.repo.root.path { leaveCurrent(near: row) } else { refreshSidebar() }
     }
 
     private func refreshSidebar() {
@@ -440,8 +609,30 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
         let indent = NSView()
         indent.widthAnchor.constraint(equalToConstant: 10).isActive = true
-        let rowView = padded(stack((nested ? [indent] : []) + [icon, text, spacer()], gap: 6), x: 7, y: 3)
-        rowView.toolTip = path
+        var views: [NSView] = (nested ? [indent] : []) + [icon, text, spacer()]
+        let activity = states[path]?.activity
+        if separateWindows[path] != nil {
+            let mark = NSImageView(image: NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Open in its own window")!)
+            mark.contentTintColor = .secondaryLabelColor
+            views.append(mark)
+        } else if activity?.working == true {
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning; spinner.controlSize = .small; spinner.isDisplayedWhenStopped = false
+            spinner.widthAnchor.constraint(equalToConstant: 12).isActive = true
+            spinner.heightAnchor.constraint(equalToConstant: 12).isActive = true
+            spinner.setAccessibilityLabel("Claude Code is working")
+            spinner.startAnimation(nil)
+            views.append(spinner)
+        } else if activity?.attention == true {
+            let dot = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: "Claude Code is done or needs you")!)
+            dot.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 7, weight: .regular)
+            dot.contentTintColor = .controlAccentColor
+            views.append(dot)
+        }
+        let rowView = padded(stack(views, gap: 6), x: 7, y: 3)
+        rowView.toolTip = separateWindows[path] != nil ? path + "\nOpen in its own window"
+            : activity?.working == true ? path + "\nClaude Code is working"
+            : activity?.attention == true ? path + "\nClaude Code is done or needs you" : path
         return rowView
     }
 
@@ -614,7 +805,8 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         guard let state = current else { return }
         let root = state.repo.root
         // Ports held by other worktrees stay theirs even while their processes are stopped.
-        let taken = Set((saved.compactMap(\.environment) + states.values.compactMap(\.prefs.environment))
+        let known = separate ? Self.savedProjects() : saved
+        let taken = Set((known.compactMap(\.environment) + states.values.compactMap(\.prefs.environment))
             .filter { $0.worktree != root.path }.flatMap { $0.ports.values })
         let previous = state.prefs.environment
         environmentQueue.async { [weak self] in
@@ -702,12 +894,22 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     func shutdown() {
+        separateWindows.values.forEach { $0.shutdown() }
         watcher = nil; pending?.cancel()
         for state in states.values { if let deck = state.deck { state.prefs.claudeTabs = deck.savedClaudeTabs() } }
         persist()
         states.values.forEach { $0.supervisor?.stopAll(); $0.deck?.stop() }
     }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { closeMainWindow?(); return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if separate { return true }
+        closeMainWindow?(); return false
+    }
+    /// A separate window gives its worktree back to the main window, where its terminals keep running.
+    func windowWillClose(_ notification: Notification) {
+        guard separate, let didClose else { return }
+        self.didClose = nil
+        didClose()
+    }
 }
 
 final class ToolbarItems: NSObject, NSToolbarDelegate {

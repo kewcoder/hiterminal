@@ -129,6 +129,21 @@ import Darwin
         let repo = try GitRepository(folder: worktree)
         let mainRoot = WorktreePlan.mainCheckout(of: repo.root)
         try check("A worktree finds its main checkout", mainRoot.path == (try GitRepository(folder: main)).root.path)
+        func activity(_ outputs: [Double?], watched: Bool = false) -> ClaudeActivity {
+            var value = ClaudeActivity(), start = Date(timeIntervalSince1970: 0)
+            for (second, output) in outputs.enumerated() {
+                _ = value.update(lastOutput: output.map { start.addingTimeInterval($0) }, now: start.addingTimeInterval(Double(second)),
+                                 watched: watched)
+            }
+            return value
+        }
+        try check("Output for a few seconds means Claude is working",
+                  activity([0, 0.9, 1.9, 2.9]).working && !activity([0, 0.9, 1.9]).working)
+        try check("A short burst, such as a redraw after a resize, is not work and asks for nothing",
+                  activity([0, 0.5, 0.5, 0.5, 0.5]) == ClaudeActivity())
+        try check("Work that stops in a worktree you are not looking at asks for attention, and looking clears it",
+                  activity([0, 1, 2, 3, 3, 3]).attention && !activity([0, 1, 2, 3, 3, 3]).working
+                  && !activity([0, 1, 2, 3, 3, 3], watched: true).attention)
         try check("The sidebar finds a worktree's main checkout from its .git file",
                   ProjectTree.mainCheckout(of: repo.root.path) == mainRoot.path
                   && ProjectTree.mainCheckout(of: mainRoot.path) == mainRoot.path

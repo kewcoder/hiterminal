@@ -19,6 +19,8 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     var status = "Starting terminal…" { didSet { onStatus?() } }
     var onStatus: (() -> Void)?
     private(set) var exited = false
+    /// When the process last wrote output, for telling whether Claude Code is working.
+    private(set) var lastOutput: Date?
     private(set) var needsExecutable = false
     private var wantsFocus = false
     private var ready = false
@@ -97,6 +99,7 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
                         self.transcriptTruncated = true
                     }
                 }
+                self.lastOutput = Date()
                 self.pending.append(contentsOf: bytes)
                 if self.pending.count >= 256 * 1024 && !self.suspended {
                     self.source?.suspend(); self.suspended = true

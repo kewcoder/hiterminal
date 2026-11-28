@@ -545,4 +545,14 @@ final class TerminalDeck: NSObject {
         onChange?()
     }
     func stop() { for tab in tabs { tab.layout.panes.forEach { $0.session.stop() } } }
+
+    /// When a running Claude Code tab last wrote output.
+    var lastClaudeOutput: Date? {
+        tabs.flatMap { $0.layout.panes }.filter { $0.session.kind == .claude && $0.session.running }
+            .compactMap { $0.session.lastOutput }.max()
+    }
+    /// Claude Code tabs that are running or still starting.
+    var openClaudeTabs: Int {
+        tabs.flatMap { $0.layout.panes }.filter { $0.session.kind == .claude && !$0.session.exited }.count
+    }
 }

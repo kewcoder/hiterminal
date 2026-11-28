@@ -194,20 +194,26 @@ extension Workspace {
         guard let record = state.prefs.environment, let deck = state.deck else { return }
         if let supervisor = state.supervisor { supervisor.resume(); return }
         let main = WorktreePlan.mainCheckout(of: state.repo.root)
-        guard let plan = try? WorktreePlan.make(main: main, worktree: state.repo.root.lastPathComponent).available(in: state.repo.root),
-              !plan.processes.isEmpty else { return }
-        let supervisor = ProcessSupervisor(root: state.repo.root, plan: plan, record: record, deck: deck, tld: "test")
+        let tld = record.tld ?? "test"
+        guard let plan = try? WorktreePlan.make(main: main, worktree: state.repo.root.lastPathComponent, tld: tld)
+                .available(in: state.repo.root), !plan.processes.isEmpty else { return }
+        let supervisor = ProcessSupervisor(root: state.repo.root, plan: plan, record: record, deck: deck, tld: tld)
+        state.supervisor = supervisor
+        wireSupervisor(of: state)
+        supervisor.startAll()
+    }
+
+    /// Points the supervisor's idle check and updates at this window, which may change when the worktree moves.
+    func wireSupervisor(of state: Worktree) {
         let idle = ProcessSupervisor.idleTime
-        supervisor.isIdle = { [weak self, weak state] in
+        state.supervisor?.isIdle = { [weak self, weak state] in
             guard let self, let state else { return false }
             return self.current !== state && Date().timeIntervalSince(state.lastActive) > idle
         }
-        supervisor.onChange = { [weak self, weak state] in
+        state.supervisor?.onChange = { [weak self, weak state] in
             guard let self, let state, self.current === state else { return }
             self.updateProcessRows(state.supervisor?.rows ?? [])
         }
-        state.supervisor = supervisor
-        supervisor.startAll()
     }
 
     func stopProcesses(for state: Worktree) {
@@ -239,7 +245,7 @@ extension Workspace {
     func environmentStatus(at root: URL) -> EnvironmentStatus? {
         guard let state = states[root.path] else { return nil }
         let record = state.prefs.environment
-        return EnvironmentStatus(worktree: root.path, domain: record.map { $0.domain + ".test" }, sites: record?.sites ?? [],
+        return EnvironmentStatus(worktree: root.path, domain: record.map { $0.domain + "." + ($0.tld ?? "test") }, sites: record?.sites ?? [],
                                  proxies: record?.proxies ?? [],
                                  processes: (state.supervisor?.rows ?? []).map {
                                      .init(name: $0.name, state: $0.state, port: $0.port, url: $0.url, healthy: $0.healthy)

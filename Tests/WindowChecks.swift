@@ -239,6 +239,24 @@ import WebKit
         workspace.toggleProjects()
         try check(!projects.isHiddenOrHasHiddenAncestor && projects.selectedRow == 0,
                   "Showing Projects restores sidebar selection")
+        let hiddenRoot = try GitRepository(folder: other).root
+        guard let hiddenDeck = workspace.states[hiddenRoot.path]?.deck, workspace.current?.repo.root != hiddenRoot else {
+            throw WorkspaceError("The other worktree is not open in the background")
+        }
+        let flood = hiddenDeck.runCommand("seq 1 400000; echo flood-done", title: "Flood")
+        for _ in 0..<250 where hiddenDeck.commandRecords(id: flood.id).first?.status != "exited" {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        try check(hiddenDeck.commandRecords(id: flood.id).first?.status == "exited",
+                  "A terminal in a worktree you are not looking at keeps running through megabytes of output")
+        workspace.window.orderOut(nil)
+        let closedFlood = hiddenDeck.runCommand("seq 1 400000; echo flood-done", title: "Closed flood")
+        for _ in 0..<250 where hiddenDeck.commandRecords(id: closedFlood.id).first?.status != "exited" {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let closedStatus = hiddenDeck.commandRecords(id: closedFlood.id).first?.status
+        workspace.present(restore: false)
+        try check(closedStatus == "exited", "Terminals keep running through megabytes of output while the window is closed")
         try check(projects.menu?.items.first?.title == "New Workspace…", "The project context menu offers New Workspace")
         var createdWorkspace: URL?
         var createdDone = false
@@ -251,23 +269,24 @@ import WebKit
         try await wait { self.visible(WKWebView.self).count == 1 && self.visible(WKWebView.self).first !== first }
         try check(projects.numberOfRows == 3, "The new workspace joins the Projects sidebar with its own Claude tab")
         guard let removeNew = projects.menu?.items.first(where: { $0.title == "Remove from Projects" }) else { throw WorkspaceError("No remove") }
+        func confirmRemoval() {
+            if let sheet = workspace.window.attachedSheet { workspace.window.endSheet(sheet, returnCode: .alertSecondButtonReturn) }
+        }
         projects.selectRowIndexes(IndexSet(integer: projects.selectedRow), byExtendingSelection: false)
         _ = NSApp.sendAction(removeNew.action!, to: removeNew.target, from: removeNew)
+        try check(workspace.window.attachedSheet != nil, "Removing a worktree with a running Claude Code tab asks first")
+        confirmRemoval()
+        try check(workspace.states[createdWorkspace.path] == nil, "Removing a worktree closes its terminals")
         _ = try GitRepository.call(root, ["worktree", "remove", "--force", createdWorkspace.path])
         workspace.open(root)
         try waitForRestoredProject()
         guard let remove = projects.menu?.items.first(where: { $0.title == "Remove from Projects" }),
               let removeAction = remove.action else { throw WorkspaceError("Missing project removal action") }
-        _ = NSApp.sendAction(removeAction, to: remove.target, from: remove)
-        try check(projects.numberOfRows == 1 && projects.selectedRow == 0 && FileManager.default.fileExists(atPath: root.path),
+        workspace.open(other)
+        _ = NSApp.sendAction(removeAction, to: remove.target, from: remove); confirmRemoval()
+        try check(projects.numberOfRows == 1 && projects.selectedRow == 0 && FileManager.default.fileExists(atPath: other.path)
+                  && workspace.current?.repo.root == (try GitRepository(folder: root)).root,
                   "Removing the active project selects the next project and keeps the Git folder")
-        workspace.open(root)
-        try waitForRestoredProject()
-        _ = NSApp.sendAction(removeAction, to: remove.target, from: remove)
-        _ = NSApp.sendAction(removeAction, to: remove.target, from: remove)
-        try check(projects.numberOfRows == 0 && visible(WKWebView.self).isEmpty,
-                  "Removing the last project returns to the welcome view")
-        workspace.open(root)
         try waitForRestoredProject()
 
         func waitForRestoredProject() throws {
@@ -345,6 +364,55 @@ import WebKit
         try await wait { await self.screen(commandView).contains("MCP_VISIBLE") }
         try check(visible(TerminalDragButton.self).contains { $0.title == "MCP fixture" && $0.state == .on },
                   "MCP command output appears in the selected tab")
+        let reviewRepo = try GitRepository(folder: other)
+        workspace.open(reviewRepo); workspace.open(repo)
+        let titleBefore = workspace.window.title
+        guard let background = workspace.runTerminalCommand("printf 'IN_REVIEW\\n'", title: "Background", in: reviewRepo) else {
+            throw WorkspaceError("MCP command did not open in the other worktree")
+        }
+        try await wait { self.workspace.commandRecords(at: reviewRepo.root, id: background.id, tailLines: 1).first?.status == "exited" }
+        try check(workspace.current?.repo.root == repo.root && workspace.window.title == titleBefore
+                  && workspace.commandRecords(at: reviewRepo.root, id: background.id, tailLines: 1).first?.output == "IN_REVIEW",
+                  "A command Claude Code runs in another worktree opens there without switching the window")
+        guard let reviewState = workspace.states[reviewRepo.root.path], let reviewDeck = reviewState.deck else {
+            throw WorkspaceError("The other worktree has no terminals")
+        }
+        try await wait { reviewDeck.sendToClaude("ready\n") }
+        for _ in 0..<16 { reviewDeck.sendToClaude("busy\n"); try await Task.sleep(nanoseconds: 300_000_000) }
+        try check(reviewState.activity.working, "Claude Code writing output in another worktree shows as working")
+        try await wait { reviewState.activity.attention }
+        let reviewRow = (0..<projects.numberOfRows).first {
+            (projects.view(atColumn: 0, row: $0, makeIfNecessary: true)?.toolTip ?? "").hasPrefix(reviewRepo.root.path + "\n")
+        }
+        let marked = reviewRow.flatMap { projects.view(atColumn: 0, row: $0, makeIfNecessary: true)?.toolTip }?
+            .hasSuffix("Claude Code is done or needs you") == true
+        try check(marked && NSApp.dockTile.badgeLabel == "1",
+                  "When Claude Code stops in another worktree, its sidebar row and the Dock badge ask for attention")
+        workspace.open(reviewRepo)
+        try check(!reviewState.activity.attention && NSApp.dockTile.badgeLabel == nil, "Opening the worktree clears its attention mark")
+        workspace.open(repo)
+        let reviewPath = reviewRepo.root.path
+        workspace.openInNewWindow(reviewPath)
+        guard let detached = workspace.separateWindows[reviewPath] else { throw WorkspaceError("No separate window") }
+        try check(detached.states[reviewPath]?.deck === reviewDeck && workspace.states[reviewPath] == nil
+                  && detached.window.isVisible && detached.window.title.hasPrefix("Review") && reviewDeck.openClaudeTabs > 0
+                  && workspace.current?.repo.root == repo.root,
+                  "Open in New Window moves the worktree with its running terminals into a window of its own")
+        let detachedRow = (0..<projects.numberOfRows).first {
+            projects.view(atColumn: 0, row: $0, makeIfNecessary: true)?.toolTip == reviewPath + "\nOpen in its own window"
+        }
+        workspace.open(reviewRepo)
+        try check(detachedRow != nil && workspace.current?.repo.root == repo.root && workspace.separateWindows[reviewPath] === detached,
+                  "Projects marks the worktree, and choosing it brings its window forward instead of opening it twice")
+        guard let inWindow = workspace.runTerminalCommand("printf 'IN_WINDOW\\n'", title: "In window", in: reviewRepo) else {
+            throw WorkspaceError("MCP command did not reach the separate window")
+        }
+        try await wait { detached.commandRecords(at: reviewRepo.root, id: inWindow.id, tailLines: 1).first?.output == "IN_WINDOW" }
+        try check(true, "A Claude Code command for that worktree opens in its window")
+        detached.window.performClose(nil)
+        try check(workspace.separateWindows.isEmpty && workspace.states[reviewPath]?.deck === reviewDeck && reviewDeck.openClaudeTabs > 0
+                  && !detached.window.isVisible && workspace.current?.repo.root == repo.root,
+                  "Closing the window gives the worktree back to the main window with its terminals still running")
         workspace.previousTab()
         workspace.previousTab()
         try await send("finish\r", to: first)
@@ -484,6 +552,11 @@ import WebKit
         workspace.open(other)
         try await wait { process("demo-web")?.state == "running" }
         try check(true, "Opening the worktree again starts its idle processes")
+        supervisor.isIdle = { true }; supervisor.tick(); supervisor.isIdle = { false }
+        try check(process("demo-web")?.state == "idle", "The processes stop again for the next check")
+        workspace.touch(reviewRoot)
+        try await wait { process("demo-web")?.state == "running" }
+        try check(true, "A Claude Code tool call in a worktree starts its idle processes again")
         workspace.processAction("demo-web", "send")
         try await wait {
             for web in self.visible(WKWebView.self) where await self.screen(web).contains("Reply=Recent output of the demo-web process:") { return true }
@@ -501,17 +574,28 @@ import WebKit
         workspace.setUpEnvironment()
         try await wait { (try? environment()) != nil && process("demo-web")?.state == "running" }
         try Data().write(to: calls)
-        guard let removeReview = projects.menu?.items.first(where: { $0.title == "Remove from Projects" }) else {
+        guard let liveProjects = visible(NSTableView.self).first(where: { $0.accessibilityLabel() == "Projects and worktrees" }),
+              let removeReview = liveProjects.menu?.items.first(where: { $0.title == "Remove from Projects" }) else {
             throw WorkspaceError("No remove")
         }
         _ = NSApp.sendAction(removeReview.action!, to: removeReview.target, from: removeReview)
-        guard let removeSheet = workspace.window.attachedSheet else { throw WorkspaceError("Missing project removal confirmation") }
+        guard let removeSheet = workspace.window.attachedSheet else {
+            throw WorkspaceError("Missing project removal confirmation")
+        }
         workspace.window.endSheet(removeSheet, returnCode: .alertSecondButtonReturn)
         try await wait { yerdCalls().contains("unlink demo-review") && yerdCalls().contains("proxy remove demo-web-review") }
         let afterRemoval = try JSONDecoder().decode([Preferences].self, from: UserDefaults.standard.data(forKey: "worktrees") ?? Data())
         try check(workspace.states[reviewRoot.path]?.supervisor == nil && !afterRemoval.contains { $0.path == reviewRoot.path }
                   && FileManager.default.fileExists(atPath: reviewRoot.path),
                   "Removing a worktree from Projects stops its processes and unlinks its Yerd sites and proxies, and keeps its folder")
+        guard let lastRemove = liveProjects.menu?.items.first(where: { $0.title == "Remove from Projects" }),
+              let lastAction = lastRemove.action else { throw WorkspaceError("Missing project removal action") }
+        for _ in 0..<5 where liveProjects.numberOfRows > 0 {
+            liveProjects.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            _ = NSApp.sendAction(lastAction, to: lastRemove.target, from: lastRemove); confirmRemoval()
+        }
+        try check(liveProjects.numberOfRows == 0 && visible(WKWebView.self).isEmpty && workspace.current == nil,
+                  "Removing the last project returns to the welcome view")
         workspace.shutdown(); workspace.window.orderOut(nil)
         var records = try JSONDecoder().decode([Preferences].self, from: UserDefaults.standard.data(forKey: "worktrees") ?? Data())
         var orphan = Preferences(path: folder.appendingPathComponent("deleted-worktree").path)

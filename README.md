@@ -37,7 +37,15 @@ The local shell is available immediately. To use a Claude Code tab, install Clau
 
 ## Work with projects
 
-Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. Use the toolbar sidebar button to show or hide **Projects**. To remove a sidebar entry, right-click it and choose **Remove from Projects**. Reopen the folder with **+** to add it back and resume its live sessions while the app is open.
+Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. A project's worktrees are listed under it. Use the toolbar sidebar button to show or hide **Projects**.
+
+Worktrees you are not looking at keep running. A spinner next to a worktree means its Claude Code tab is working. A dot means Claude Code stopped there, because it finished or needs your permission, and the Dock icon counts those worktrees. Opening the worktree clears the dot. A command that Claude Code runs through Hiterminal's MCP tools opens in its own worktree without switching the window.
+
+To remove a sidebar entry, right-click it and choose **Remove from Projects**. Its terminals close, and a worktree with an environment also stops its processes and unlinks its Yerd sites and proxies. Hiterminal asks first when that stops something. The folder, its branch and its Claude Code chats stay, so you can add the folder back with **+**.
+
+### Open a worktree in its own window
+
+Right-click a project or worktree and choose **Open in New Window**. The worktree moves into that window with its running tabs and processes. A worktree is open in one window at a time: Projects marks it with a window icon, and clicking it brings its window forward. Close the window to move the worktree back to the main window, where its tabs keep running.
 
 ## Start a task in a new workspace
 
@@ -84,7 +92,7 @@ There is nothing to configure. Hiterminal reads the `.yerd.toml` files the main 
 | Every `.env` file | Copied, with each main domain swapped for the worktree's: `https://api.app.test` becomes `https://api.app-feat-a.test`. In a proxied app's `.env`, a `…PORT` key set to the main port gets the new port |
 | `vendor/` beside `composer.json`, `node_modules/` beside `package.json` | APFS clones, which take no extra disk until a file changes |
 
-Open a linked worktree, choose **Sites** in the toolbar (⌘3), and click **Set Up Environment**. Files the worktree already has are kept. Hiterminal restarts an app that crashes, with a growing delay, checks that it answers on its port, and stops the apps of a worktree you have not opened for 30 minutes; opening the worktree starts them again. Right-click a process to start, stop or restart it, show its log, or paste its recent output into the Claude Code tab.
+Open a linked worktree, choose **Sites** in the toolbar (⌘3), and click **Set Up Environment**. Files the worktree already has are kept. Hiterminal restarts an app that crashes, with a growing delay, checks that it answers on its port, and stops the apps of a worktree after 30 minutes in which you have not opened it and its Claude Code tabs have not worked. Opening the worktree, or a Claude Code call to one of Hiterminal's tools there, starts them again. Right-click a process to start, stop or restart it, show its log, or paste its recent output into the Claude Code tab.
 
 What Hiterminal cannot work out from `.yerd.toml` stays yours to run in the worktree's shell: build steps (such as a frontend whose domain is compiled in), separate cache or queue prefixes, and apps that ignore `PORT`.
 

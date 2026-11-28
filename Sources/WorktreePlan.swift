@@ -523,3 +523,30 @@ enum ProjectTree {
         return common.deletingLastPathComponent().path
     }
 }
+
+/// Whether a worktree's Claude Code tabs are working, from how recently they wrote output: Claude Code animates its
+/// spinner while it works and goes quiet when it finishes or stops for a permission prompt. A burst shorter than
+/// `settle`, such as a redraw after a resize, is not work. Work that stops while you look elsewhere asks for attention.
+struct ClaudeActivity: Equatable {
+    static let quiet: TimeInterval = 1.5, settle: TimeInterval = 3
+    private(set) var working = false
+    private(set) var attention = false
+    private var since: Date?
+
+    /// Returns whether `working` or `attention` changed. `watched` is true while the worktree is on screen.
+    mutating func update(lastOutput: Date?, now: Date, watched: Bool) -> Bool {
+        let before = (working, attention)
+        if let lastOutput, now.timeIntervalSince(lastOutput) < Self.quiet {
+            let start = since ?? now
+            since = start
+            if now.timeIntervalSince(start) >= Self.settle { working = true }
+        } else {
+            if working && !watched { attention = true }
+            working = false; since = nil
+        }
+        if watched { attention = false }
+        return before != (working, attention)
+    }
+
+    mutating func seen() { attention = false }
+}
