@@ -11,6 +11,9 @@ xcrun swiftc -swift-version 5 -target "$target" -O -module-cache-path "$build/mo
   -import-objc-header Sources/PTY.h Sources/*.swift "$build/PTY.o" -framework AppKit -framework WebKit \
   -framework CoreServices -o "$app/MacOS/hiterminal"
 cp Resources/Info.plist "$app/Info.plist"
+# Lets the app find its source checkout and tell whether it is behind it (Hiterminal > Check for Updates).
+/usr/libexec/PlistBuddy -c "Add :HiterminalSourceRoot string $PWD" "$app/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :HiterminalCommit string $(git rev-parse HEAD 2>/dev/null || echo unknown)" "$app/Info.plist"
 cp Resources/AppIcon.icns "$app/Resources/AppIcon.icns"
 cp Terminal/* "$app/Resources/Terminal/"
 codesign --force --sign - "$build/Hiterminal.app"

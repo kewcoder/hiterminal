@@ -2,6 +2,52 @@ import Foundation
 import Darwin
 
 @main struct CoreChecks {
+    static func updateChecks(temp: URL) throws {
+        let remote = temp.appendingPathComponent("update-remote.git"), source = temp.appendingPathComponent("update-source")
+        let other = temp.appendingPathComponent("update-other")
+        func git(_ cwd: URL, _ args: String...) throws -> String {
+            try GitRepository.call(cwd, ["-c", "user.name=F", "-c", "user.email=f@example.invalid", "-c", "commit.gpgSign=false"] + args).line
+        }
+        _ = try git(temp, "init", "-q", "--bare", "-b", "main", remote.path)
+        _ = try git(temp, "clone", "-q", remote.path, source.path)
+        try Data("one\n".utf8).write(to: source.appendingPathComponent("file"))
+        _ = try git(source, "add", "."); _ = try git(source, "commit", "-qm", "First")
+        _ = try git(source, "push", "-q", "-u", "origin", "main")
+        let built = try git(source, "rev-parse", "HEAD")
+        try check("A build of the latest commit has no update",
+                  try !Updater.check(source: source, appCommit: built).available)
+        _ = try git(temp, "clone", "-q", remote.path, other.path)
+        try Data("two\n".utf8).write(to: other.appendingPathComponent("file"))
+        _ = try git(other, "commit", "-qam", "Second"); _ = try git(other, "push", "-q")
+        let behind = try Updater.check(source: source, appCommit: built)
+        try check("A new commit on the upstream branch is an update to pull",
+                  behind.available && behind.behind == 1 && behind.branch == "main" && behind.upstream == "origin/main"
+                  && behind.commits.count == 1 && behind.commits[0].hasSuffix(" Second"))
+        _ = try git(source, "pull", "-q", "--ff-only")
+        let rebuild = try Updater.check(source: source, appCommit: built, fetch: false)
+        try check("A pulled checkout that is ahead of the app is an update to build",
+                  rebuild.available && rebuild.behind == 0 && rebuild.rebuild && rebuild.commits.first?.hasSuffix(" Second") == true)
+        try check("An unknown app commit, such as a build from another checkout, asks for nothing",
+                  try !Updater.check(source: source, appCommit: "0123456789abcdef0123456789abcdef01234567", fetch: false).available)
+        _ = try git(source, "switch", "-q", "-c", "local-only")
+        try check("A branch without an upstream only compares with the app",
+                  try Updater.check(source: source, appCommit: try git(source, "rev-parse", "HEAD"), fetch: false) ==
+                    UpdateStatus(branch: "local-only", upstream: nil, behind: 0, rebuild: false, commits: []))
+        try check("The update pulls only when the branch is behind",
+                  Updater.buildCommand(source: URL(fileURLWithPath: "/src/it's"), pull: true) == "cd '/src/it'\\''s' && git pull --ff-only && ./build.sh"
+                  && Updater.buildCommand(source: URL(fileURLWithPath: "/src"), pull: false) == "cd '/src' && ./build.sh")
+        let script = Updater.installScript(built: URL(fileURLWithPath: "/src/build/Hiterminal.app"),
+                                           target: URL(fileURLWithPath: "/Applications/Hiterminal.app"), pid: 42,
+                                           trash: URL(fileURLWithPath: "/Users/me/.Trash"))
+        try check("The installer waits for the app to quit, stages the build, trashes the old app and reopens",
+                  script.contains("while kill -0 42") && script.contains("/usr/bin/ditto '/src/build/Hiterminal.app' '/Applications/Hiterminal.app.updating'")
+                  && script.contains("mv '/Applications/Hiterminal.app' '/Users/me/.Trash'/") && script.hasSuffix("/usr/bin/open '/Applications/Hiterminal.app'\n"))
+        try check("An app run from its build folder is only reopened",
+                  !Updater.installScript(built: URL(fileURLWithPath: "/src/build/Hiterminal.app"),
+                                         target: URL(fileURLWithPath: "/src/build/Hiterminal.app"), pid: 1,
+                                         trash: URL(fileURLWithPath: "/t")).contains("ditto"))
+    }
+
     static func environmentChecks(temp: URL) throws {
         let fm = FileManager.default
         let parsed = try TOML.parse("""
@@ -285,6 +331,7 @@ import Darwin
         try check("Saved Claude tabs round-trip through JSON",
                   try JSONDecoder().decode([SavedClaudeTab].self, from: JSONEncoder().encode(saved)) == saved)
         try environmentChecks(temp: temp)
+        try updateChecks(temp: temp)
         print("\(checks) core checks passed")
     }
 }

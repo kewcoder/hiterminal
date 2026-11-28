@@ -6,6 +6,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workspaceCommands: [NSMenuItem] = []
     private weak var activeWorkspace: Workspace?
     private var terminalIPC: TerminalIPC?
+    private var updateStatus: UpdateStatus?
+    private var updating = false
+    private var builtUpdate = false
+    private var updateTimer: Timer?
+    private let updateQueue = DispatchQueue(label: "Hiterminal.update", qos: .utility)
 
     private func bind(_ target: Workspace) {
         target.openInNewWindow = { [weak self, weak target] folder in
@@ -112,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let app = menu("Hiterminal")
         command(app, "About Hiterminal", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        command(app, "Check for Updates…", #selector(checkForUpdatesNow), target: self)
         app.addItem(.separator()); command(app, "Quit Hiterminal", #selector(NSApplication.terminate(_:)), "q")
         let file = menu("File")
         command(file, "Open Project…", #selector(Workspace.openPanel), "o", target: workspace)
@@ -154,6 +160,116 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSLog("Hiterminal MCP: %@", error.localizedDescription)
         }
         NSApp.activate(ignoringOtherApps: true)
+        workspace.onUpdate = { [weak self] in self?.startUpdate() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.checkForUpdates(quietly: true) }
+        let timer = Timer(timeInterval: 6 * 60 * 60, repeats: true) { [weak self] _ in self?.checkForUpdates(quietly: true) }
+        RunLoop.main.add(timer, forMode: .common)
+        updateTimer = timer
+    }
+
+    // MARK: Updates from the source checkout
+
+    @objc private func checkForUpdatesNow() { checkForUpdates(quietly: false) }
+
+    private func checkForUpdates(quietly: Bool) {
+        guard !updating, !builtUpdate else { return }
+        let info = BuildInfo.current
+        guard let source = info.sourceRoot, FileManager.default.fileExists(atPath: source.path) else {
+            if !quietly { inform("Updates are unavailable", "This build does not know its source checkout. Build it with ./build.sh.") }
+            return
+        }
+        updateQueue.async { [weak self] in
+            let result = Result { try Updater.check(source: source, appCommit: info.commit) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let status):
+                    self.updateStatus = status
+                    if status.available {
+                        let count = status.behind > 0 ? status.behind : status.commits.count
+                        self.workspace.showUpdate("Update", detail: "\(count) new commit\(count == 1 ? "" : "s") on \(status.branch)")
+                        if !quietly { self.startUpdate() }
+                    } else {
+                        self.workspace.showUpdate(nil)
+                        if !quietly { self.inform("Hiterminal is up to date", "Built from the latest commit on \(status.branch).") }
+                    }
+                case .failure(let error):
+                    if !quietly { self.inform("Could not check for updates", error.localizedDescription) }
+                }
+            }
+        }
+    }
+
+    private func startUpdate() {
+        if builtUpdate { confirmRestart(); return }
+        guard !updating, let status = updateStatus, status.available, let source = BuildInfo.current.sourceRoot else { return }
+        let alert = NSAlert()
+        alert.messageText = status.behind > 0 ? "Update Hiterminal to the latest \(status.branch)?" : "Rebuild Hiterminal from its checkout?"
+        alert.informativeText = (status.behind > 0 ? "Pulls and builds:\n" : "Builds:\n")
+            + status.commits.prefix(10).joined(separator: "\n")
+            + "\n\nYou can keep working while it builds."
+        alert.addButton(withTitle: "Update"); alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        updating = true
+        workspace.showUpdate("Updating…", detail: "Pulling and building in \(source.path)")
+        let command = Updater.buildCommand(source: source, pull: status.behind > 0)
+        updateQueue.async { [weak self] in
+            let task = Process(), output = Pipe()
+            task.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            task.arguments = ["-lc", command]
+            task.standardOutput = output; task.standardError = output
+            task.standardInput = FileHandle.nullDevice
+            var log = Data()
+            do {
+                try task.run()
+                log = output.fileHandleForReading.readDataToEndOfFile()
+                task.waitUntilExit()
+            } catch { log = Data(error.localizedDescription.utf8) }
+            let ok = task.terminationStatus == 0 && FileManager.default.fileExists(atPath: source.appendingPathComponent("build/Hiterminal.app").path)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.updating = false
+                if ok {
+                    self.builtUpdate = true
+                    self.workspace.showUpdate("Restart to Update", detail: "The new build is ready")
+                    self.confirmRestart()
+                } else {
+                    self.workspace.showUpdate("Update", detail: "The last update failed")
+                    let tail = String(decoding: log, as: UTF8.self).split(separator: "\n").suffix(15).joined(separator: "\n")
+                    self.inform("The update failed", tail.isEmpty ? "The build exited with an error." : tail)
+                }
+            }
+        }
+    }
+
+    private func confirmRestart() {
+        guard let source = BuildInfo.current.sourceRoot else { return }
+        let alert = NSAlert()
+        alert.messageText = "Restart Hiterminal to finish updating?"
+        alert.informativeText = "Terminals and worktree processes stop. Claude Code tabs resume their chats after the restart."
+        alert.addButton(withTitle: "Restart Now"); alert.addButton(withTitle: "Later")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let target = Bundle.main.bundleURL
+        let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+        let script = Updater.installScript(built: source.appendingPathComponent("build/Hiterminal.app"), target: target,
+                                           pid: ProcessInfo.processInfo.processIdentifier, trash: trash)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("hiterminal-install-\(UUID().uuidString).sh")
+        do {
+            try Data(script.utf8).write(to: file)
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/bash")
+            helper.arguments = [file.path]
+            helper.standardInput = FileHandle.nullDevice
+            helper.standardOutput = FileHandle.nullDevice; helper.standardError = FileHandle.nullDevice
+            try helper.run()
+        } catch {
+            inform("Could not install the update", error.localizedDescription); return
+        }
+        NSApp.terminate(nil)
+    }
+
+    private func inform(_ title: String, _ text: String) {
+        let alert = NSAlert(); alert.messageText = title; alert.informativeText = text; alert.runModal()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { workspace.present(restore: false) }; return true

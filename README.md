@@ -27,6 +27,12 @@ The build targets the architecture of the Mac running the script and signs the a
 
 The local shell is available immediately. To use a Claude Code tab, install Claude Code separately and sign in. If Hiterminal cannot find the CLI, click **Choose executable…** in the terminal pane.
 
+## Update
+
+`build.sh` records the source checkout and commit in the app. At launch and every six hours, Hiterminal fetches that checkout and compares its branch with the upstream branch and with the running app. When there is something new, an **Update** button appears in the toolbar; **Hiterminal → Check for Updates…** checks right away.
+
+**Update** lists the new commits, then runs `git pull --ff-only` and `./build.sh` in the background while you keep working. When the build is ready, Hiterminal asks to restart: it quits, a helper moves the old app to the Trash, puts the new build where the old one was, and opens it. Claude Code tabs resume their chats. A pull that cannot fast-forward, for example because the checkout has local commits, stops with the Git output and leaves everything as it was.
+
 ## Work with projects
 
 Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. Right-click an existing entry and choose **Open in New Window**, or use **File → Open Project in New Window…** to choose a folder. A separate window has its own terminal sessions. Use the toolbar sidebar button to show or hide **Projects**. To remove a sidebar entry, right-click it and choose **Remove from Projects**. Reopen the folder with **+** to add it back and resume its live sessions while the app is open.

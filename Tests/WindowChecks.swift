@@ -379,6 +379,11 @@ import WebKit
         try check(true, "Reopening the app resumes the saved Claude tab with --resume")
         try check(visible(TerminalDragButton.self).contains { $0.title == savedName }, "The resumed tab keeps its name")
 
+        workspace.showUpdate("Update", detail: "2 new commits on main")
+        try check(workspace.updateTitle == "Update", "An available update shows the Update button in the toolbar")
+        workspace.showUpdate(nil)
+        try check(workspace.updateTitle == nil, "The Update button hides when there is nothing to update")
+
         // Sites and worktree environments, against a fake yerd that records its calls.
         let calls = folder.appendingPathComponent("yerd-calls.log")
         let reviewRoot = try GitRepository(folder: other).root

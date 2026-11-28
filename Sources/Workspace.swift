@@ -47,6 +47,8 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     var didBecomeKey: (() -> Void)?
     var didClose: (() -> Void)?
     var closeMainWindow: (() -> Void)?
+    var onUpdate: (() -> Void)?
+    private var updateButton: NSButton?
     private let branchLabel = label("", size: 12, color: .secondaryLabelColor, mono: true)
     private let body = NSView(), stage = NSView(), inspector = NSView()
     private let diff = DiffPane(), files = FileBrowser(), sites = SitesPanel()
@@ -79,6 +81,12 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             toggle.setAccessibilityLabel("Show or hide Projects")
             sidebarButton = toggle
             controls.insert(toggle, at: 0)
+            let update = button("Update", "arrow.down.circle", target: self, action: #selector(updateClicked))
+            update.isHidden = true
+            update.contentTintColor = .controlAccentColor
+            update.setAccessibilityLabel("Update Hiterminal")
+            updateButton = update
+            controls.append(update)
         } else {
             branchLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 150).isActive = true
             controls.insert(branchLabel, at: 0)
@@ -241,6 +249,15 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: "worktrees") }
         UserDefaults.standard.set(current?.repo.root.path, forKey: "activeWorktree")
     }
+
+    /// Shows or hides the toolbar's update button. A nil title hides it.
+    func showUpdate(_ title: String?, detail: String = "") {
+        updateButton?.isHidden = title == nil
+        updateButton?.title = title ?? ""
+        updateButton?.toolTip = detail
+    }
+    var updateTitle: String? { updateButton?.isHidden == false ? updateButton?.title : nil }
+    @objc private func updateClicked() { onUpdate?() }
 
     @objc func toggleProjects() {
         guard let sidebar else { return }
