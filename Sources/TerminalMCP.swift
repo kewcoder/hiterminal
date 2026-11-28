@@ -18,10 +18,30 @@ struct TerminalRequest: Codable {
     var title: String?
     var id: UUID?
     var tailLines: Int?
+    var name: String?
+}
+
+/// A worktree's environment as Claude Code sees it through MCP.
+struct EnvironmentStatus: Codable, Equatable {
+    struct Process: Codable, Equatable {
+        let name: String
+        let state: String
+        let port: Int?
+        let url: String?
+        let healthy: Bool?
+    }
+    let worktree: String
+    let domain: String?
+    let sites: [String]
+    let proxies: [String]
+    let database: String?
+    let processes: [Process]
 }
 
 struct TerminalResponse: Codable {
     var terminals: [TerminalRecord]?
+    var environment: EnvironmentStatus?
+    var text: String?
     var error: String?
 }
 
@@ -36,7 +56,14 @@ enum TerminalMCP {
         tool("read_terminal", "Read the recent output and status of a command terminal in this worktree.",
              properties: ["terminal_id": ["type": "string", "format": "uuid"],
                           "tail_lines": ["type": "integer", "minimum": 1, "maximum": 500, "default": 80]],
-             required: ["terminal_id"])
+             required: ["terminal_id"]),
+        tool("environment_status", "Show this worktree's local environment: its domain, Yerd sites and proxies, database, and each process with its state, port, URL and health."),
+        tool("read_process_log", "Read the recent output of one of this worktree's processes, such as a queue worker or dev server.",
+             properties: ["name": ["type": "string", "minLength": 1, "maxLength": 80],
+                          "tail_lines": ["type": "integer", "minimum": 1, "maximum": 500, "default": 80]],
+             required: ["name"]),
+        tool("restart_process", "Restart one of this worktree's processes.",
+             properties: ["name": ["type": "string", "minLength": 1, "maxLength": 80]], required: ["name"])
     ]
 
     private static func tool(_ name: String, _ description: String, properties: [String: Any] = [:],
@@ -71,7 +98,7 @@ enum TerminalMCP {
             result = ["protocolVersion": versions.contains(requested) ? requested : versions[0],
                       "serverInfo": ["name": "hiterminal", "version": "0.1.0"],
                       "capabilities": ["tools": [String: Any]()],
-                      "instructions": "Use run_in_terminal for dev servers, watch tasks, and commands requested in a visible terminal."]
+                      "instructions": "Use run_in_terminal for dev servers, watch tasks, and commands requested in a visible terminal. Use environment_status to find this worktree's URLs and processes, and read_process_log when a page or job fails."]
         case "ping":
             result = [:]
         case "tools/list":
@@ -104,6 +131,18 @@ enum TerminalMCP {
                 guard (1...500).contains(lines) else { throw WorkspaceError("tail_lines must be between 1 and 500.") }
                 request.id = id
                 request.tailLines = lines
+            case "environment_status":
+                break
+            case "read_process_log", "restart_process":
+                guard let process = args["name"] as? String, !process.isEmpty, process.count <= 80 else {
+                    throw WorkspaceError("Provide the process name from environment_status.")
+                }
+                request.name = process
+                if name == "read_process_log" {
+                    let lines = args["tail_lines"] as? Int ?? 80
+                    guard (1...500).contains(lines) else { throw WorkspaceError("tail_lines must be between 1 and 500.") }
+                    request.tailLines = lines
+                }
             default:
                 throw WorkspaceError("Unknown tool: " + name)
             }
@@ -111,6 +150,11 @@ enum TerminalMCP {
             if let error = response.error { throw WorkspaceError(error) }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
+            if let text = response.text { return ["content": [["type": "text", "text": text]]] }
+            if let environment = response.environment {
+                let data = try encoder.encode(environment)
+                return ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]
+            }
             let terminals = response.terminals ?? []
             let data = try encoder.encode(terminals)
             return ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]

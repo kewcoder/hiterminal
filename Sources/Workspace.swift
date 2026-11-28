@@ -1,6 +1,6 @@
 import AppKit
 
-enum Panel: String, Codable, CaseIterable { case terminal, diff, files
+enum Panel: String, Codable, CaseIterable { case terminal, diff, files, sites
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer().decode(String.self)
         self = value == "env" ? .files : Panel(rawValue: value) ?? .terminal
@@ -11,6 +11,7 @@ struct Preferences: Codable {
     var filePath: String?
     var env: String? // Reads the file selection from version 0.1.
     var claudeTabs: [SavedClaudeTab]? // Claude tabs to resume when the worktree opens again.
+    var environment: EnvironmentRecord? // What Hiterminal set up for this worktree, for teardown.
 }
 
 final class Worktree {
@@ -19,6 +20,8 @@ final class Worktree {
     var deck: TerminalDeck?
     var drafts: [String: FileDraft] = [:]
     var branch = ""
+    var supervisor: ProcessSupervisor?
+    var lastActive = Date()
     init(_ repo: GitRepository, _ prefs: Preferences) { self.repo = repo; self.prefs = prefs }
 }
 
@@ -26,9 +29,9 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 710),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
-    private var states: [String: Worktree] = [:]
+    var states: [String: Worktree] = [:]
     private var saved: [Preferences] = []
-    private var current: Worktree?
+    var current: Worktree?
     private var watcher: ChangeWatch?
     private let gitQueue = DispatchQueue(label: "Hiterminal.git", qos: .userInitiated)
     private var pending: DispatchWorkItem?, request = 0
@@ -46,8 +49,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     var closeMainWindow: (() -> Void)?
     private let branchLabel = label("", size: 12, color: .secondaryLabelColor, mono: true)
     private let body = NSView(), stage = NSView(), inspector = NSView()
-    private let diff = DiffPane(), files = FileBrowser()
-    private let panelTabs = NSSegmentedControl(labels: ["CLI", "Diff", "Files"],
+    private let diff = DiffPane(), files = FileBrowser(), sites = SitesPanel()
+    private let environmentQueue = DispatchQueue(label: "Hiterminal.environment", qos: .userInitiated)
+    private var sitesRequest = 0
+    private let panelTabs = NSSegmentedControl(labels: ["CLI", "Diff", "Files", "Sites"],
                                                 trackingMode: .selectOne, target: nil, action: nil)
     private var welcome: NSView!, terminalPage: NSView!
     private var toolbarDelegate: ToolbarItems!
@@ -117,12 +122,17 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         terminalPage = NSView()
         pin(terminalPage, in: stage)
         welcome = makeWelcome(); pin(welcome, in: stage)
-        pin(diff.content, in: inspector); pin(files.content, in: inspector)
+        pin(diff.content, in: inspector); pin(files.content, in: inspector); pin(sites.content, in: inspector)
+        sites.refresh = { [weak self] in self?.refreshSites() }
+        sites.setUp = { [weak self] mode in self?.setUpEnvironment(mode) }
+        sites.remove = { [weak self] in self?.confirmRemoveEnvironment() }
+        sites.processAction = { [weak self] name, action in self?.processAction(name, action) }
         diff.refresh = { [weak self] in self?.scheduleRefresh(immediate: true) }
         files.select = { [weak self] path in self?.openFile(path) }
         files.dirty = { [weak self] path in self?.current?.drafts[path]?.dirty == true }
         if let data = UserDefaults.standard.data(forKey: "worktrees"),
            let records = try? JSONDecoder().decode([Preferences].self, from: data) { saved = records }
+        if !separate { removeOrphanedEnvironments() }
         refreshSidebar(); redraw()
     }
 
@@ -180,8 +190,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             let prefs = saved.first { $0.path == path } ?? Preferences(path: path)
             let state = Worktree(repo, prefs); states[path] = state
         }
+        current?.lastActive = Date()
         current = states[path]
         guard let state = current else { return }
+        state.lastActive = Date()
         if !saved.contains(where: { $0.path == path }) { saved.append(state.prefs) }
         if state.deck == nil {
             // A separate window does not save its tabs, so it starts fresh instead of resuming the main window's chats.
@@ -201,6 +213,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         window.representedURL = repo.root
         refreshSidebar(); redraw(); persist(); scheduleRefresh(immediate: true)
         visibleDeck?.focus()
+        if state.prefs.environment != nil { startProcesses(for: state) }
     }
 
     func runTerminalCommand(_ command: String, title: String?, in repo: GitRepository) -> TerminalRecord? {
@@ -220,7 +233,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         persist(); refreshSidebar()
     }
 
-    private func persist() {
+    func persist() {
         guard !separate else { return }
         for state in states.values {
             if let index = saved.firstIndex(where: { $0.path == state.repo.root.path }) { saved[index] = state.prefs }
@@ -362,6 +375,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
     @objc func toggleDiff() { toggle(.diff) }
     @objc func toggleFiles() { toggle(.files) }
+    @objc func toggleSites() { toggle(.sites) }
     @objc private func panelTabChanged() {
         let index = panelTabs.selectedSegment
         guard Panel.allCases.indices.contains(index) else { return }
@@ -372,7 +386,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         showPanel(current?.prefs.panel == panel ? .terminal : panel)
     }
 
-    private func showPanel(_ panel: Panel) {
+    func showPanel(_ panel: Panel) {
         guard let state = current, state.prefs.panel != panel else { return }
         state.prefs.panel = panel
         redraw(); persist(); scheduleRefresh(immediate: true)
@@ -387,9 +401,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         stage.isHidden = panel != .terminal
         inspector.isHidden = panel == .terminal
         diff.content.isHidden = panel != .diff; files.content.isHidden = panel != .files
+        sites.content.isHidden = panel != .sites
         panelTabs.selectedSegment = Panel.allCases.firstIndex(of: panel) ?? 0
-        panelTabs.setEnabled(current != nil, forSegment: 1)
-        panelTabs.setEnabled(current != nil, forSegment: 2)
+        for segment in 1..<Panel.allCases.count { panelTabs.setEnabled(current != nil, forSegment: segment) }
+        if panel == .sites { refreshSites() }
         branchLabel.stringValue = current?.branch ?? ""
         if panel == .files { loadFile() }
         if panel == .diff { diff.display([], message: "Reading Git changes…", force: true) }
@@ -463,11 +478,160 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             }
         }
     }
+    // MARK: Sites and worktree environments
+
+    /// Reads Yerd and the worktree's config off the main thread, then shows them in the Sites view.
+    func refreshSites() {
+        guard let state = current else { return }
+        sitesRequest += 1
+        let token = sitesRequest, root = state.repo.root, record = state.prefs.environment
+        let rows = processRows(for: state)
+        environmentQueue.async { [weak self] in
+            var model = SitesPanel.Model()
+            model.record = record
+            model.worktreeRoot = root.path
+            model.processes = rows
+            let loaded = try? ProjectConfig.load(for: root)
+            model.hasConfig = loaded != nil
+            model.offersDatabase = loaded?.config.database != nil
+            let main = loaded?.main ?? ProjectConfig.mainCheckout(of: root)
+            model.projectRoot = main.path
+            model.isMainCheckout = main.standardizedFileURL.path == root.standardizedFileURL.path
+            if let client = YerdClient() {
+                do { model.snapshot = try client.snapshot() } catch { model.error = error.localizedDescription }
+            } else { model.hasYerd = false }
+            let upstreams = Set(model.snapshot?.sites.compactMap(\.upstream) ?? [])
+            model.health = Self.probe(Array(upstreams))
+            DispatchQueue.main.async {
+                guard let self, token == self.sitesRequest, self.current === state else { return }
+                self.sites.update(model)
+            }
+        }
+    }
+
+    func updateProcessRows(_ rows: [SitesPanel.ProcessRow]) { sites.updateProcesses(rows) }
+
+    /// Any HTTP answer counts as up; a refused connection or a timeout counts as down.
+    static func probe(_ urls: [String], timeout: TimeInterval = 1.5) -> [String: Bool] {
+        final class Results: @unchecked Sendable { var values: [String: Bool] = [:]; let lock = NSLock() }
+        let results = Results(), group = DispatchGroup()
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout; config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config)
+        for value in urls {
+            guard let url = URL(string: value) else { continue }
+            group.enter()
+            session.dataTask(with: url) { _, response, _ in
+                results.lock.lock(); results.values[value] = response != nil; results.lock.unlock()
+                group.leave()
+            }.resume()
+        }
+        _ = group.wait(timeout: .now() + timeout + 1)
+        session.invalidateAndCancel()
+        results.lock.lock(); defer { results.lock.unlock() }
+        return results.values
+    }
+
+    private func setUpEnvironment(_ mode: DatabaseMode) {
+        guard let state = current else { return }
+        let root = state.repo.root
+        // Ports held by other worktrees stay theirs even while their processes are stopped.
+        let taken = Set((saved.compactMap(\.environment) + states.values.compactMap(\.prefs.environment))
+            .filter { $0.worktree != root.path }.flatMap { $0.ports.values })
+        environmentQueue.async { [weak self] in
+            let result = Result { () -> (EnvironmentRecord, String?) in
+                guard let (config, main) = try ProjectConfig.load(for: root) else {
+                    throw WorkspaceError("Add hiterminal.toml to the main checkout first.")
+                }
+                guard let client = YerdClient() else { throw WorkspaceError("Install Yerd from yerd.app first.") }
+                let tld = (try? client.snapshot().tld) ?? "test"
+                var environment = WorktreeEnvironment(root: root, main: main, config: config, yerd: client)
+                environment.tld = tld
+                let ports = state.prefs.environment?.ports
+                    ?? PortPool.allocate(config.processes.filter { $0.port == nil }.map(\.name), taken: taken)
+                return try environment.provision(mode: mode, ports: ports, previous: state.prefs.environment)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let (record, script)):
+                    state.prefs.environment = record
+                    self.persist()
+                    if let script, let deck = state.deck {
+                        _ = deck.runCommand(script, title: "Worktree setup")
+                    }
+                    self.startProcesses(for: state)
+                case .failure(let error):
+                    let alert = NSAlert(); alert.messageText = "Could not set up this worktree"
+                    alert.informativeText = error.localizedDescription; alert.beginSheetModal(for: self.window)
+                }
+                self.refreshSites()
+            }
+        }
+    }
+
+    private func confirmRemoveEnvironment() {
+        guard let state = current, let record = state.prefs.environment else { return }
+        let alert = NSAlert()
+        alert.messageText = "Remove this worktree's environment?"
+        alert.informativeText = "This unlinks \(record.sites.joined(separator: ", ")) from Yerd and stops its processes."
+            + (record.database.map { " It also drops the database \($0)." } ?? "")
+            + " Files in the worktree stay as they are."
+        alert.addButton(withTitle: "Keep"); alert.addButton(withTitle: "Remove")
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            if answer == .alertSecondButtonReturn { self?.removeEnvironment(state) }
+        }
+    }
+
+    private func removeEnvironment(_ state: Worktree) {
+        guard let record = state.prefs.environment else { return }
+        stopProcesses(for: state)
+        let root = state.repo.root
+        environmentQueue.async { [weak self] in
+            var errors: [String] = [], script: String?
+            if let client = YerdClient() {
+                let config = (try? ProjectConfig.load(for: root))
+                if let config {
+                    let environment = WorktreeEnvironment(root: root, main: config.main, config: config.config, yerd: client)
+                    (errors, script) = environment.teardown(record)
+                } else {
+                    for name in record.sites { do { try client.unlink(name) } catch { errors.append(error.localizedDescription) } }
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                state.prefs.environment = nil
+                self.persist()
+                if let script, let deck = state.deck { _ = deck.runCommand(script, title: "Drop worktree database") }
+                if !errors.isEmpty { NSLog("Hiterminal environment teardown: %@", errors.joined(separator: "; ")) }
+                self.refreshSites()
+            }
+        }
+    }
+
+    /// A worktree removed outside Hiterminal leaves Yerd sites pointing at a missing folder. Unlink them at launch.
+    private func removeOrphanedEnvironments() {
+        let orphans = saved.compactMap(\.environment).filter { !FileManager.default.fileExists(atPath: $0.worktree) }
+        guard !orphans.isEmpty else { return }
+        for index in saved.indices where saved[index].environment.map({ record in orphans.contains(record) }) == true {
+            saved[index].environment = nil
+        }
+        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: "worktrees") }
+        environmentQueue.async {
+            guard let client = YerdClient() else { return }
+            for record in orphans {
+                for name in record.sites { try? client.unlink(name) }
+                for name in record.proxies { try? client.removeProxy(name) }
+                if let database = record.database { NSLog("Hiterminal: worktree %@ is gone; drop its database %@ by hand.", record.worktree, database) }
+            }
+        }
+    }
+
     func shutdown() {
         watcher = nil; pending?.cancel()
         for state in states.values { if let deck = state.deck { state.prefs.claudeTabs = deck.savedClaudeTabs() } }
         persist()
-        states.values.forEach { $0.deck?.stop() }
+        states.values.forEach { $0.supervisor?.stopAll(); $0.deck?.stop() }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if !separate { closeMainWindow?(); return false }

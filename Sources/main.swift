@@ -70,6 +70,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     throw WorkspaceError("No matching open terminal in this worktree.")
                 }
                 return TerminalResponse(terminals: [record])
+            case "environment_status":
+                guard let status = workspaces.lazy.compactMap({ $0.environmentStatus(at: repo.root) }).first else {
+                    throw WorkspaceError("Open this worktree in Hiterminal first.")
+                }
+                return TerminalResponse(environment: status)
+            case "read_process_log":
+                guard let name = request.name, let tail = request.tailLines, (1...500).contains(tail) else {
+                    throw WorkspaceError("Provide a process name and tail_lines between 1 and 500.")
+                }
+                let target = workspaces.first { $0.states[repo.root.path] != nil } ?? workspace!
+                return TerminalResponse(text: try target.processLog(at: repo.root, name: name, lines: tail))
+            case "restart_process":
+                guard let name = request.name else { throw WorkspaceError("Provide a process name.") }
+                let target = workspaces.first { $0.states[repo.root.path] != nil } ?? workspace!
+                try target.restartProcess(at: repo.root, name: name)
+                return TerminalResponse(environment: target.environmentStatus(at: repo.root))
             default:
                 throw WorkspaceError("Unknown terminal action.")
             }
@@ -110,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         command(view, "Show or Hide Projects", #selector(Workspace.toggleProjects), target: workspace)
         command(view, "Toggle Diff", #selector(Workspace.toggleDiff), "1", target: workspace)
         command(view, "Toggle Files", #selector(Workspace.toggleFiles), "2", target: workspace)
+        command(view, "Toggle Sites", #selector(Workspace.toggleSites), "3", target: workspace)
         let term = menu("Terminal")
         command(term, "New Claude Tab", #selector(Workspace.newClaude), "t", target: workspace)
         command(term, "New Shell Tab", #selector(Workspace.newShell), "t", target: workspace)

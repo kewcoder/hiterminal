@@ -225,6 +225,34 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
     }
 
     var running: Bool { pid > 0 && processExit == nil }
+    var exitCode: Int32? { processExit }
+
+    /// Ends the process but keeps the tab and its scrollback, so `start()` can run the command again.
+    func terminate() {
+        guard running else { return }
+        let foreground = master >= 0 ? tcgetpgrp(master) : -1
+        if foreground > 0 && foreground != pid { kill(-foreground, SIGHUP) }
+        kill(-pid, SIGHUP)
+    }
+
+    /// Types text into the terminal as if the person had pasted it.
+    func send(_ text: String) {
+        guard master >= 0, !text.isEmpty else { return }
+        let fd = fcntl(master, F_DUPFD_CLOEXEC, 3)
+        guard fd >= 0 else { return }
+        let data = Data(("\u{1b}[200~" + text + "\u{1b}[201~").utf8)
+        inputQueue.async {
+            defer { close(fd) }
+            data.withUnsafeBytes { buffer in
+                guard let address = buffer.baseAddress else { return }
+                var offset = 0
+                while offset < buffer.count {
+                    let n = write(fd, address.advanced(by: offset), buffer.count - offset)
+                    if n > 0 { offset += n } else if n < 0 && (errno == EINTR || errno == EAGAIN) { continue } else { break }
+                }
+            }
+        }
+    }
 
     func stop() {
         if running {

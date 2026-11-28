@@ -196,15 +196,49 @@ final class TerminalDeck: NSObject {
     }
     @discardableResult
     private func newTab(_ kind: TerminalKind, title: String? = nil, command: String? = nil,
-                        claudeSession: String? = nil, notify: Bool = true) -> Pane {
+                        claudeSession: String? = nil, notify: Bool = true, select: Bool = true) -> Pane {
         serial += 1
         let pane = makePane(kind, command: command, claudeSession: claudeSession)
         let name = title ?? "\(kind.rawValue) \(serial)"
         let tab = TerminalTab(name: name, pane: pane)
         if command != nil || title != nil { pane.customTabName = name }
-        tabs.append(tab); pin(tab.holder, in: page); tab.render(); activate(tab)
+        tabs.append(tab); pin(tab.holder, in: page); tab.render()
+        if select || selected == nil { activate(tab) } else { tab.holder.isHidden = true; refreshTabs() }
         if notify { onChange?() }
         return pane
+    }
+
+    /// Opens a worktree process in its own tab without taking focus from the tab in use.
+    func runProcess(_ command: String, title: String) -> TerminalSession {
+        newTab(.shell, title: title, command: command, notify: false, select: false).session
+    }
+
+    func session(_ id: UUID) -> TerminalSession? {
+        tabs.lazy.flatMap { $0.layout.panes }.first { $0.session.id == id }?.session
+    }
+
+    /// Selects the tab that shows this session.
+    func show(_ id: UUID) {
+        guard let tab = tabs.first(where: { $0.layout.panes.contains { $0.session.id == id } }),
+              let pane = tab.layout.panes.first(where: { $0.session.id == id }) else { return }
+        tab.active = pane; activate(tab)
+    }
+
+    func closeSession(_ id: UUID) {
+        guard let tab = tabs.first(where: { $0.layout.panes.contains { $0.session.id == id } }),
+              let pane = tab.layout.panes.first(where: { $0.session.id == id }) else { return }
+        remove(pane, from: tab)
+    }
+
+    /// Pastes text into the selected Claude tab, or the first Claude tab, without pressing Return.
+    @discardableResult
+    func sendToClaude(_ text: String) -> Bool {
+        let panes = tabs.flatMap { $0.layout.panes }.filter { $0.session.kind == .claude && $0.session.running }
+        guard let target = (selected?.active).flatMap({ active in panes.first { $0 === active } }) ?? panes.first,
+              let tab = tabs.first(where: { $0.layout.panes.contains { $0 === target } }) else { return false }
+        target.session.send(text)
+        tab.active = target; activate(tab)
+        return true
     }
 
     /// The open Claude tabs, in tab order, for the next launch. A split tab saves each Claude pane.

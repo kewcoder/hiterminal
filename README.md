@@ -57,6 +57,57 @@ Click the clock button in the terminal tab bar, or choose **Terminal → Claude 
 
 A window opened with **Open in New Window** starts fresh Claude tabs and does not save them. Running `/clear` or `/resume` inside a tab starts or switches to another conversation; the tab still reopens the conversation it started with, and the others stay in the history.
 
+## Give each worktree its own environment
+
+Several agents can work in worktrees of the same repository and test the app side by side. Each worktree gets its own domain, `.env` values and processes; the database stays shared unless you choose otherwise. Hiterminal drives [Yerd](https://yerd.app) through its command line for local DNS, HTTPS and PHP, so install Yerd and run `sudo yerd elevate` once.
+
+Add `hiterminal.toml` to the root of the repository's main checkout. It does not need to be committed: every worktree reads it from the main checkout.
+
+```toml
+[worktree]
+domain = "app-{worktree}"                 # a worktree named feat-a is served at app-feat-a.test
+copy = [".env"]                           # copied from the main checkout when missing
+clone = ["vendor", "node_modules"]        # APFS clones, so they take no extra disk until changed
+setup = ["php artisan config:clear"]      # runs in a visible tab after setup
+idle_minutes = 30                         # processes of a worktree you left stop after this long
+
+[worktree.env.".env"]
+APP_URL = "https://{domain}.test"
+SESSION_DOMAIN = ".{domain}.test"
+REDIS_CACHE_PREFIX = "{worktree}:cache:"
+REDIS_QUEUE_PREFIX = "{worktree}:queue:"
+
+[worktree.database]                      # optional: offers "Own database" at setup
+name = "app_{worktree_}"
+create = "mysql -uroot -e 'CREATE DATABASE IF NOT EXISTS {database}'"
+setup = "php artisan migrate --seed"
+drop = "mysql -uroot -e 'DROP DATABASE IF EXISTS {database}'"
+env = { ".env" = { DB_DATABASE = "{database}" } }
+
+[site.app]
+path = "public"
+php = "8.4"
+domains = ["*.{domain}"]
+
+[process.queue]
+run = "php artisan queue:work"
+
+[process.vite]
+run = "npm run dev -- --host 127.0.0.1 --port {port} --strictPort"
+proxy = "{domain}-vite"                   # https://app-feat-a-vite.test
+health = "/"
+env = { NODE_ENV = "development" }
+depends_on = ["queue"]
+```
+
+Templates fill `{worktree}` (the worktree folder as a DNS-safe name), `{worktree_}` (with underscores), `{domain}`, `{database}`, `{port}` (a free port for the process, or its fixed `port`) and `{port:name}`.
+
+Open a linked worktree, choose **Sites** in the toolbar (⌘3), and click **Set Up Environment**. Hiterminal copies and clones the listed files, writes the `.env` values, links the Yerd sites and proxies, runs the setup commands in a visible tab, and starts the processes in their own tabs. It restarts a process that crashes, with a growing delay, checks `health` over HTTP, and stops the processes of a worktree you have not opened for `idle_minutes`; opening the worktree starts them again. Right-click a process to start, stop or restart it, show its log, or paste its recent output into the Claude Code tab.
+
+**Sites** also lists every Yerd site with its URL, what it serves, and whether its upstream answers. **Remove Environment** unlinks the worktree's sites and proxies, stops its processes and drops its own database; the files in the worktree stay. When a worktree is deleted outside Hiterminal, its sites are unlinked the next time the app starts. The main checkout is never changed: it keeps its own Yerd setup.
+
+The MCP server also offers `environment_status`, `read_process_log` and `restart_process`, so Claude Code can find its worktree's URLs and read a failing worker's output itself.
+
 ## Connect Claude Code to Chrome
 
 Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to connect the official extension in your external Chrome browser. Claude Code handles sign-in and approvals. [Claude in Chrome documentation](https://code.claude.com/docs/en/chrome)
@@ -73,6 +124,7 @@ Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to c
 | Close the active terminal | ⌘W |
 | Toggle Diff | ⌘1 |
 | Toggle Files | ⌘2 |
+| Toggle Sites | ⌘3 |
 | Claude chat history | ⌘Y |
 | Save the current file | ⌘S |
 
@@ -92,6 +144,9 @@ For a build you launch from the source tree, substitute the absolute path to tha
 | `run_in_terminal` | Starts a command in a visible shell tab at the worktree root and returns a terminal ID immediately. |
 | `list_terminals` | Lists open command terminals created by MCP in the same worktree, with status and any exit code. |
 | `read_terminal` | Reads recent output from a command terminal by ID, up to 500 lines and a 64 KiB retained transcript. |
+| `environment_status` | Shows the worktree's domain, Yerd sites and proxies, database, and each process with its state, port, URL and health. |
+| `read_process_log` | Reads recent output from one of the worktree's processes by name. |
+| `restart_process` | Restarts one of the worktree's processes by name. |
 
 Commands run under your local account using the app's normal shell. Claude Code manages tool approval. The MCP server uses stdio and a local, same-user macOS socket. Closing Claude Code leaves command terminals running in Hiterminal. Close the tab or use Ctrl+C in the pane to stop a running command.
 

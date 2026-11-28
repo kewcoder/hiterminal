@@ -379,5 +379,132 @@ import WebKit
         try check(true, "Reopening the app resumes the saved Claude tab with --resume")
         try check(visible(TerminalDragButton.self).contains { $0.title == savedName }, "The resumed tab keeps its name")
 
+        // Sites and worktree environments, against a fake yerd that records its calls.
+        let calls = folder.appendingPathComponent("yerd-calls.log")
+        let reviewRoot = try GitRepository(folder: other).root
+        let fakeYerd = folder.appendingPathComponent("yerd")
+        let yerdScript = """
+        #!/bin/sh
+        echo "$*" >> '\(calls.path)'
+        case "$*" in
+          "status --json") echo '{"type":"status","report":{"daemon_pid":1,"tld":"test"}}' ;;
+          "sites --json") echo '{"sites":[{"name":"demo-review","document_root":"\(reviewRoot.path)","php":"8.4","secure":true,"kind":"linked"},{"name":"elsewhere","document_root":"/tmp/elsewhere","php":"8.4","secure":false,"kind":"linked"}]}' ;;
+          "domain list --json") echo '{"domains":[{"name":"demo-review","primary":"demo-review.test","domains":["demo-review.test","*.demo-review.test"]}]}' ;;
+          "proxy list --json") echo '{"type":"proxies","proxies":[],"rules":[]}' ;;
+          *) echo '{"type":"ok"}' ;;
+        esac
+        """
+        try Data(yerdScript.utf8).write(to: fakeYerd); chmod(fakeYerd.path, 0o755)
+        UserDefaults.standard.set(fakeYerd.path, forKey: "yerdExecutable")
+        try Data("APP_DOMAIN=demo.test\nSECRET=keep\n".utf8).write(to: root.appendingPathComponent(".env"))
+        try Data("""
+        [worktree]
+        domain = "demo-{worktree}"
+        copy = [".env"]
+        setup = ["echo SETUP_FOR_{domain}"]
+
+        [worktree.env.".env"]
+        APP_DOMAIN = "{domain}.test"
+
+        [site.app]
+        path = "."
+        php = "8.4"
+        domains = ["*.{domain}"]
+
+        [process.web]
+        run = "echo WEB_PORT=$PORT; exec python3 -m http.server {port} --bind 127.0.0.1"
+        proxy = "{domain}-web"
+        health = "/"
+
+        [process.crashy]
+        run = "echo CRASH_RUN; exit 3"
+        """.utf8).write(to: root.appendingPathComponent(ProjectConfig.fileName))
+        func yerdCalls() -> String { (try? String(contentsOf: calls, encoding: .utf8)) ?? "" }
+        func sitesTable() -> NSTableView? { visible(NSTableView.self).first { $0.accessibilityLabel() == "Yerd sites" } }
+        func environment() throws -> EnvironmentRecord? {
+            let records = try JSONDecoder().decode([Preferences].self, from: UserDefaults.standard.data(forKey: "worktrees") ?? Data("[]".utf8))
+            return records.first { $0.path == reviewRoot.path }?.environment
+        }
+        workspace.open(other)
+        workspace.toggleSites()
+        try await wait { (sitesTable()?.numberOfRows ?? 0) == 2 }
+        try check(true, "The Sites view lists Yerd sites")
+        guard let setUp = visible(NSButton.self).first(where: { $0.title == "Set Up Environment" }), setUp.isEnabled else {
+            throw WorkspaceError("Set Up Environment is missing or disabled")
+        }
+        setUp.performClick(nil)
+        try await wait { yerdCalls().contains("link demo-review \(reviewRoot.path)") && (try? environment()) != nil }
+        let reviewEnv = try String(contentsOf: reviewRoot.appendingPathComponent(".env"), encoding: .utf8)
+        try check(EnvFile.value(of: "APP_DOMAIN", in: reviewEnv) == "demo-review.test" && EnvFile.value(of: "SECRET", in: reviewEnv) == "keep",
+                  "Set Up Environment copies .env from the main checkout and gives the worktree its own domain")
+        try check(yerdCalls().contains("use demo-review 8.4") && yerdCalls().contains("secure demo-review")
+                  && yerdCalls().contains("domain add demo-review *.demo-review.test"),
+                  "Set Up Environment links the Yerd site with PHP, HTTPS and its wildcard")
+        try check(try environment()?.sites == ["demo-review"], "The environment is saved for teardown")
+        workspace.toggleSites()
+        try await wait {
+            for web in self.visible(WKWebView.self) where await self.screen(web).contains("SETUP_FOR_demo-review") { return true }
+            return false
+        }
+        try check(visible(TerminalDragButton.self).contains { $0.title == "Worktree setup" }, "Setup commands run in a visible terminal tab")
+
+        // Processes (phase 2) and the environment tools behind MCP (phase 3).
+        func status() -> EnvironmentStatus? { workspace.environmentStatus(at: reviewRoot) }
+        func process(_ name: String) -> EnvironmentStatus.Process? { status()?.processes.first { $0.name == name } }
+        guard let webPort = try environment()?.ports["web"] else { throw WorkspaceError("The web process got no port") }
+        try check(yerdCalls().contains("proxy add demo-review-web http://127.0.0.1:\(webPort)")
+                  && (try environment()?.proxies) == ["demo-review-web"],
+                  "A process with a proxy gets a free port and a Yerd proxy on the worktree's domain")
+        try await wait { process("web")?.state == "running" && process("web")?.healthy == true }
+        try check(process("web")?.url == "https://demo-review-web.test" && process("web")?.port == webPort
+                  && visible(TerminalDragButton.self).contains { $0.title == "▶ web" },
+                  "A process runs in its own named tab with its port, and its health check passes")
+        try check(try workspace.processLog(at: reviewRoot, name: "web", lines: 50).contains("WEB_PORT=\(webPort)"),
+                  "The process sees its port in PORT")
+        try await wait {
+            ((try? workspace.processLog(at: reviewRoot, name: "crashy", lines: 100))?.components(separatedBy: "CRASH_RUN").count ?? 0) >= 3
+        }
+        try check(["restarting", "running"].contains(process("crashy")?.state ?? ""), "A crashing process is restarted with a delay")
+        try workspace.restartProcess(at: reviewRoot, name: "web")
+        try check(process("web")?.state == "restarting", "restart_process restarts a process")
+        try await wait { process("web")?.state == "running" && process("web")?.healthy == true }
+        try check(try workspace.processLog(at: reviewRoot, name: "web", lines: 200).components(separatedBy: "WEB_PORT=").count >= 3,
+                  "read_process_log returns the output across restarts")
+        var unknown = false
+        do { _ = try workspace.processLog(at: reviewRoot, name: "missing", lines: 10) } catch { unknown = true }
+        try check(unknown && status()?.domain == "demo-review.test" && status()?.sites == ["demo-review"],
+                  "environment_status reports the domain and sites, and unknown processes are refused")
+        guard let supervisor = workspace.states[reviewRoot.path]?.supervisor else { throw WorkspaceError("No process supervisor") }
+        supervisor.isIdle = { true }
+        supervisor.tick()
+        try check(process("web")?.state == "idle", "An idle worktree's processes stop")
+        supervisor.isIdle = { false }
+        workspace.open(other)
+        try await wait { process("web")?.state == "running" }
+        try check(true, "Opening the worktree again starts its idle processes")
+        workspace.processAction("web", "send")
+        try await wait {
+            for web in self.visible(WKWebView.self) where await self.screen(web).contains("Reply=Recent output of the web process:") { return true }
+            return false
+        }
+        try check(true, "Send Log to Claude pastes the process output into the Claude tab")
+        workspace.toggleSites()
+        try await wait { self.visible(NSButton.self).contains { $0.title == "Remove Environment" } }
+        visible(NSButton.self).first { $0.title == "Remove Environment" }?.performClick(nil)
+        guard let removal = workspace.window.attachedSheet else { throw WorkspaceError("Missing removal confirmation") }
+        workspace.window.endSheet(removal, returnCode: .alertSecondButtonReturn)
+        try await wait { yerdCalls().contains("unlink demo-review") && (try? environment()) == nil }
+        try check(yerdCalls().contains("proxy remove demo-review-web") && workspace.states[reviewRoot.path]?.supervisor == nil,
+                  "Remove Environment unlinks the site and proxy, stops the processes and forgets the environment")
+        workspace.shutdown(); workspace.window.orderOut(nil)
+        var records = try JSONDecoder().decode([Preferences].self, from: UserDefaults.standard.data(forKey: "worktrees") ?? Data())
+        var orphan = Preferences(path: folder.appendingPathComponent("deleted-worktree").path)
+        orphan.environment = EnvironmentRecord(worktree: orphan.path, slug: "gone", domain: "demo-gone", sites: ["demo-gone"])
+        records.append(orphan)
+        UserDefaults.standard.set(try JSONEncoder().encode(records), forKey: "worktrees")
+        let relaunched = Workspace(); workspace = relaunched
+        try await wait { yerdCalls().contains("unlink demo-gone") }
+        try check(true, "At launch, sites of a worktree that no longer exists are unlinked")
+
     }
 }
