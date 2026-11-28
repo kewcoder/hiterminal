@@ -115,12 +115,14 @@ Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to c
 
 ## Use Hiterminal tools from Claude Code
 
-Build and open the current Hiterminal app. From the Git worktree where you use Claude Code, register the local MCP server:
+Build and open the current Hiterminal app, then register its MCP server once for your user:
 
 ```sh
-claude mcp add --scope local --transport stdio hiterminal -- \
+claude mcp add --scope user --transport stdio hiterminal -- \
   "/Applications/Hiterminal.app/Contents/MacOS/hiterminal" mcp
 ```
+
+User scope makes the tools available in every repository and in every worktree that New Workspace creates. Claude Code keys a `--scope local` server to the folder where you added it, so a new worktree would not see it. The tools always act on the worktree Claude Code runs in.
 
 For a build you launch from the source tree, substitute the absolute path to that app's executable. Start a new Claude Code session, check `/mcp`, then try “Run `npm run dev` in a visible Hiterminal terminal.”
 
