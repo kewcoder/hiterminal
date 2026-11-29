@@ -174,11 +174,12 @@ For a build you launch from the source tree, substitute the absolute path to tha
 | Tool | Behavior |
 | --- | --- |
 | `run_in_terminal` | Starts a command in a visible shell tab at the worktree root and returns a terminal ID immediately. |
-| `list_terminals` | Lists open command terminals created by MCP in the same worktree, with status and any exit code. |
+| `list_terminals` | Lists the worktree's terminal tabs with their kind (`claude`, `shell`, `command` from `run_in_terminal`, or `process` from the environment), status and exit code. |
 | `read_terminal` | Reads recent output from a command terminal by ID, up to 500 lines and a 64 KiB retained transcript. |
 | `environment_status` | Shows the worktree's domain, Yerd sites and proxies, database, and each process with its state, port, URL and health. |
 | `read_process_log` | Reads recent output from one of the worktree's processes by name. |
 | `restart_process` | Restarts one of the worktree's processes by name. |
+| `close_terminal` | Closes a command terminal that `run_in_terminal` opened, stopping its command, and returns its last status and output. Claude Code tabs and the environment's processes stay. |
 | `list_projects` | Lists the repositories in Projects, and the task's worktree in each one that has it. |
 | `create_task_worktree` | Creates or reuses the task's worktree in another repository (see [Change other repositories in the same task](#change-other-repositories-in-the-same-task)) and returns its path. |
 | `create_workspace` | Starts a separate task like **New Workspace…**: a branch and worktree named after `name`, in this repository or `repo`, from the main checkout's current branch or `base`. It joins Projects with its own Claude Code tab and environment; `open: true` also switches the window to it. |

@@ -66,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return TerminalResponse(terminals: [record])
             case "list_terminals":
-                return TerminalResponse(terminals: workspaces.flatMap { $0.commandRecords(at: repo.root) })
+                return TerminalResponse(terminals: workspaces.flatMap { $0.terminalRecords(at: repo.root) })
             case "read_terminal":
                 guard let id = request.id, let tail = request.tailLines, (1...500).contains(tail),
                       let record = workspaces.lazy.compactMap({
@@ -75,6 +75,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     throw WorkspaceError("No matching open terminal in this worktree.")
                 }
                 return TerminalResponse(terminals: [record])
+            case "close_terminal":
+                guard let id = request.id else { throw WorkspaceError("Provide the terminal_id from run_in_terminal or list_terminals.") }
+                guard let window = workspaces.first(where: { !$0.commandRecords(at: repo.root, id: id).isEmpty }) else {
+                    throw WorkspaceError("No matching command terminal in this worktree. list_terminals shows the open ones.")
+                }
+                return TerminalResponse(terminals: [try window.closeTerminal(at: repo.root, id: id)])
             case "environment_status":
                 guard let status = workspaces.lazy.compactMap({ $0.environmentStatus(at: repo.root) }).first else {
                     throw WorkspaceError("Open this worktree in Hiterminal first.")

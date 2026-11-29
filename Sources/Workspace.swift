@@ -391,6 +391,34 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         states[root.path]?.deck?.commandRecords(id: id, tailLines: tailLines) ?? []
     }
 
+    /// Every terminal tab in the worktree, with the environment's processes marked as such.
+    func terminalRecords(at root: URL) -> [TerminalRecord] {
+        guard let state = states[root.path], let deck = state.deck else { return [] }
+        let processes = Set(state.supervisor?.processes.compactMap(\.session) ?? [])
+        return deck.terminalRecords().map { record in
+            var record = record
+            if processes.contains(record.id) { record.kind = "process" }
+            return record
+        }
+    }
+
+    /// Closes a command tab that Claude Code opened, stopping its command, and returns its last state and output.
+    /// Claude Code tabs and the processes the worktree's environment keeps running are not closed this way.
+    func closeTerminal(at root: URL, id: UUID) throws -> TerminalRecord {
+        guard let state = states[root.path], let deck = state.deck,
+              let record = deck.commandRecords(id: id, tailLines: 20).first else {
+            throw WorkspaceError("No matching command terminal in this worktree. list_terminals shows the open ones.")
+        }
+        if let process = state.supervisor?.processes.first(where: { $0.session == id }) {
+            throw WorkspaceError("That terminal runs the \(process.spec.name) process, which Hiterminal keeps running. "
+                                 + "Use restart_process, or stop it in Sites.")
+        }
+        deck.closeSession(id)
+        return TerminalRecord(id: record.id, title: record.title, command: record.command, worktree: record.worktree,
+                              status: record.status == "running" ? "stopped and closed" : "closed",
+                              exitCode: record.exitCode, output: record.output, truncated: record.truncated)
+    }
+
     func rememberProject(_ url: URL) {
         guard !saved.contains(where: { $0.path == url.path }) else { return }
         saved.append(Preferences(path: url.path))

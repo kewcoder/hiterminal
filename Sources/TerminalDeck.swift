@@ -304,6 +304,25 @@ final class TerminalDeck: NSObject {
         return newTab(.shell, title: name, command: command).session.commandSnapshot(tabName: name)
     }
 
+    /// Every terminal in the worktree's tabs, in tab order: Claude Code and shell tabs too, without output.
+    func terminalRecords() -> [TerminalRecord] {
+        tabs.flatMap { tab in
+            tab.layout.panes.map { pane -> TerminalRecord in
+                let session = pane.session
+                let title = tab.layout.panes.count == 1 ? tab.name : pane.customTabName ?? tab.name
+                if session.command != nil {
+                    var record = session.commandSnapshot(tabName: title)
+                    record.kind = "command"
+                    return record
+                }
+                let status = session.exited ? "exited" : session.running ? "running" : "starting"
+                return TerminalRecord(id: session.id, title: title, command: "", worktree: root.path, status: status,
+                                      exitCode: session.exited ? session.exitCode : nil, output: nil, truncated: nil,
+                                      kind: session.kind == .claude ? "claude" : "shell")
+            }
+        }
+    }
+
     func commandRecords(id: UUID? = nil, tailLines: Int? = nil) -> [TerminalRecord] {
         tabs.flatMap { tab in
             tab.layout.panes.compactMap { pane in

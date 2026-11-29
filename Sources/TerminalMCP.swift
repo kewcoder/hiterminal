@@ -9,6 +9,8 @@ struct TerminalRecord: Codable {
     let exitCode: Int32?
     let output: String?
     let truncated: Bool?
+    /// list_terminals: claude, shell, command (from run_in_terminal) or process (the environment's).
+    var kind: String? = nil
 }
 
 struct TerminalRequest: Codable {
@@ -73,12 +75,14 @@ enum TerminalMCP {
         tool("run_in_terminal", "Run a shell command in a new visible Hiterminal tab in this worktree. Returns immediately with a terminal ID.",
              properties: ["command": ["type": "string", "minLength": 1, "maxLength": 8000],
                           "title": ["type": "string", "maxLength": 80], "repo": repo], required: ["command"]),
-        tool("list_terminals", "List commands launched through MCP in this worktree, including their status and exit code.",
+        tool("list_terminals", "List this worktree's terminal tabs with their kind (claude, shell, command from run_in_terminal, or process from the environment), status and exit code. read_terminal reads the output of command and process terminals.",
              properties: ["repo": repo]),
         tool("read_terminal", "Read the recent output and status of a command terminal in this worktree.",
              properties: ["terminal_id": ["type": "string", "format": "uuid"],
                           "tail_lines": ["type": "integer", "minimum": 1, "maximum": 500, "default": 80], "repo": repo],
              required: ["terminal_id"]),
+        tool("close_terminal", "Close a command terminal that run_in_terminal opened in this worktree, stopping its command if it still runs. Returns its last status and output. Claude Code tabs and the worktree's environment processes cannot be closed this way.",
+             properties: ["terminal_id": ["type": "string", "format": "uuid"], "repo": repo], required: ["terminal_id"]),
         tool("environment_status", "Show this worktree's local environment: its domain, Yerd sites and proxies, and each process with its state, port, URL and health.",
              properties: ["repo": repo]),
         tool("read_process_log", "Read the recent output of one of this worktree's processes, such as a queue worker or dev server.",
@@ -136,7 +140,7 @@ enum TerminalMCP {
             result = ["protocolVersion": versions.contains(requested) ? requested : versions[0],
                       "serverInfo": ["name": "hiterminal", "version": "0.1.0"],
                       "capabilities": ["tools": [String: Any]()],
-                      "instructions": "Use run_in_terminal for dev servers, watch tasks, and commands requested in a visible terminal. Use environment_status to find this worktree's URLs and processes, and read_process_log when a page or job fails. When the task needs changes in another repository, call create_task_worktree first and edit only the worktree it returns; pass repo to the other tools to act there. To start a separate task in its own workspace and Claude Code tab, call create_workspace."]
+                      "instructions": "Use run_in_terminal for dev servers, watch tasks, and commands requested in a visible terminal, and close_terminal when one is no longer needed. Use environment_status to find this worktree's URLs and processes, and read_process_log when a page or job fails. When the task needs changes in another repository, call create_task_worktree first and edit only the worktree it returns; pass repo to the other tools to act there. To start a separate task in its own workspace and Claude Code tab, call create_workspace."]
         case "ping":
             result = [:]
         case "tools/list":
@@ -167,6 +171,11 @@ enum TerminalMCP {
                 try validateCommand(request.command, title: request.title)
             case "list_terminals":
                 break
+            case "close_terminal":
+                guard let value = args["terminal_id"] as? String, let id = UUID(uuidString: value) else {
+                    throw WorkspaceError("Provide a valid terminal_id from run_in_terminal or list_terminals.")
+                }
+                request.id = id
             case "read_terminal":
                 guard let value = args["terminal_id"] as? String, let id = UUID(uuidString: value) else {
                     throw WorkspaceError("Provide a valid terminal_id from run_in_terminal or list_terminals.")
