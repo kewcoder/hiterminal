@@ -49,6 +49,13 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var mainLeading: NSLayoutConstraint?
     private var sidebarLeading: NSLayoutConstraint?
     private var sidebarWidth: NSLayoutConstraint?
+    let notes = NotesPane()
+    private var notesButton: NSButton?
+    private var notesHandle: ResizeHandle?
+    private var notesWidth: NSLayoutConstraint?
+    private var mainToEdge: NSLayoutConstraint?, mainToNotes: NSLayoutConstraint?
+    private static let notesWidths: ClosedRange<CGFloat> = 200...520
+    private static let defaultNotesWidth: CGFloat = 260
     /// The main window, which keeps Projects for every window.
     var home: Workspace { mainWindow ?? self }
     /// Every worktree in Projects, with the current preferences of the open ones.
@@ -113,7 +120,11 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         updateButton = update
         toggle.isHidden = separate
         let controls: [NSView] = [toggle, panelTabs, update]
-        toolbarDelegate = ToolbarItems(controls: stack(controls, gap: 5))
+        let notesToggle = button("", "note.text", target: self, action: #selector(toggleNotes))
+        notesToggle.setButtonType(.pushOnPushOff); notesToggle.toolTip = "Show or Hide Notes (⌥⌘N)"
+        notesToggle.setAccessibilityLabel("Notes")
+        notesButton = notesToggle
+        toolbarDelegate = ToolbarItems(controls: stack(controls, gap: 5), trailing: notesToggle)
         let toolbar = NSToolbar(identifier: "WorkspaceToolbar"); toolbar.delegate = toolbarDelegate
         toolbar.displayMode = .iconOnly; window.toolbar = toolbar; window.toolbarStyle = .unifiedCompact
 
@@ -130,9 +141,34 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         mainLeading = fullWidth
         NSLayoutConstraint.activate([
             main.topAnchor.constraint(equalTo: body.topAnchor),
-            main.bottomAnchor.constraint(equalTo: body.bottomAnchor),
-            main.trailingAnchor.constraint(equalTo: body.trailingAnchor)
+            main.bottomAnchor.constraint(equalTo: body.bottomAnchor)
         ])
+        let notesView = notes.content
+        notesView.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(notesView)
+        let savedNotes = CGFloat(UserDefaults.standard.double(forKey: "notesWidth"))
+        let notesWidth = notesView.widthAnchor.constraint(equalToConstant: savedNotes > 0
+            ? min(Self.notesWidths.upperBound, max(Self.notesWidths.lowerBound, savedNotes)) : Self.defaultNotesWidth)
+        self.notesWidth = notesWidth
+        NSLayoutConstraint.activate([
+            notesView.topAnchor.constraint(equalTo: body.topAnchor),
+            notesView.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            notesView.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            notesWidth
+        ])
+        mainToEdge = main.trailingAnchor.constraint(equalTo: body.trailingAnchor)
+        mainToNotes = main.trailingAnchor.constraint(equalTo: notesView.leadingAnchor, constant: -1)
+        let notesHandle = makeNotesHandle()
+        notesHandle.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(notesHandle)
+        NSLayoutConstraint.activate([
+            notesHandle.topAnchor.constraint(equalTo: body.topAnchor),
+            notesHandle.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            notesHandle.centerXAnchor.constraint(equalTo: notesView.leadingAnchor),
+            notesHandle.widthAnchor.constraint(equalToConstant: 8)
+        ])
+        self.notesHandle = notesHandle
+        setNotesHidden(!UserDefaults.standard.bool(forKey: "notesVisible"))
         let sidebar = makeSidebar()
         self.sidebar = sidebar
         sidebar.translatesAutoresizingMaskIntoConstraints = false
@@ -486,6 +522,43 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         sidebarButton?.state = hidden ? .off : .on
     }
 
+    @objc func toggleNotes() {
+        let hidden = !notes.content.isHidden
+        setNotesHidden(hidden)
+        UserDefaults.standard.set(!hidden, forKey: "notesVisible")
+        if !hidden { notes.focus() }
+    }
+
+    private func setNotesHidden(_ hidden: Bool) {
+        if hidden { mainToNotes?.isActive = false; mainToEdge?.isActive = true }
+        else { mainToEdge?.isActive = false; mainToNotes?.isActive = true }
+        notes.content.isHidden = hidden
+        notesHandle?.isHidden = hidden
+        notesButton?.state = hidden ? .off : .on
+    }
+
+    /// Drag the Notes pane's edge to change its width; double-click it for the default width. The width is kept.
+    private func makeNotesHandle() -> ResizeHandle {
+        let handle = ResizeHandle()
+        handle.toolTip = "Drag to resize Notes. Double-click to reset."
+        handle.setAccessibilityLabel("Resize Notes")
+        var start: CGFloat = Self.defaultNotesWidth
+        handle.began = { [weak self] in start = self?.notesWidth?.constant ?? Self.defaultNotesWidth }
+        handle.dragged = { [weak self] offset in
+            guard let self else { return }
+            let range = Self.notesWidths
+            let limit = min(range.upperBound, max(range.lowerBound, self.body.bounds.width - 420))
+            // The pane is on the right, so dragging left widens it.
+            self.notesWidth?.constant = min(limit, max(range.lowerBound, (start - offset).rounded()))
+        }
+        handle.reset = { [weak self] in self?.notesWidth?.constant = Self.defaultNotesWidth }
+        handle.ended = { [weak self] in
+            guard let width = self?.notesWidth?.constant else { return }
+            UserDefaults.standard.set(Double(width), forKey: "notesWidth")
+        }
+        return handle
+    }
+
     /// Drag the sidebar's edge to change its width; double-click it for the default width. The width is kept.
     private func makeSidebarHandle() -> ResizeHandle {
         let handle = ResizeHandle()
@@ -786,6 +859,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         visibleDeck?.focus()
     }
     private func redraw() {
+        notes.show(current?.repo.root.path)
         let panel = current?.prefs.panel ?? .terminal
         welcome.isHidden = current != nil; terminalPage.isHidden = current == nil
         if panel != .terminal, let responder = window.firstResponder as? NSView, responder.isDescendant(of: stage) {
@@ -1095,6 +1169,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     }
 
     func shutdown() {
+        notes.flush()
         separateWindows.values.forEach { $0.shutdown() }
         watcher = nil; pending?.cancel()
         for state in states.values { if let deck = state.deck { state.prefs.claudeTabs = deck.savedClaudeTabs() } }
@@ -1116,14 +1191,17 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
 
 final class ToolbarItems: NSObject, NSToolbarDelegate {
     let controls: NSView
-    init(controls: NSView) { self.controls = controls }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.init("inspectors"), .flexibleSpace] }
+    let trailing: NSView?
+    init(controls: NSView, trailing: NSView? = nil) { self.controls = controls; self.trailing = trailing }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.init("inspectors"), .flexibleSpace] + (trailing == nil ? [] : [.init("trailing")])
+    }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarAllowedItemIdentifiers(toolbar) }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: id)
-        item.view = controls
-        item.label = "Workspace"
+        item.view = id.rawValue == "trailing" ? trailing : controls
+        item.label = id.rawValue == "trailing" ? "Notes" : "Workspace"
         return item
     }
 }

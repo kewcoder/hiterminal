@@ -43,6 +43,10 @@ Worktrees you are not looking at keep running. A spinner next to a worktree mean
 
 To remove a sidebar entry, right-click it and choose **Remove from Projects**. Its terminals close, and a worktree with an environment also stops its processes and unlinks its Yerd sites and proxies. Hiterminal asks first when that stops something. The folder, its branch and its Claude Code chats stay, so you can add the folder back with **+**.
 
+### Keep notes for a workspace
+
+Click the note button at the right of the toolbar, or press ⌥⌘N, to show **Notes** beside the window. Each worktree has its own note, and the pane shows the note of the worktree you open. Notes save as you type and stay out of the repository, in `~/Library/Application Support/Hiterminal/notes/`. An emptied note is deleted. Drag the pane's left edge to change its width, or double-click the edge to reset it.
+
 ### Open a worktree in its own window
 
 Right-click a project or worktree and choose **Open in New Window**. The worktree moves into that window with its running tabs and processes. A worktree is open in one window at a time: Projects marks it with a window icon, and clicking it brings its window forward. Close the window to move the worktree back to the main window, where its tabs keep running.
@@ -156,6 +160,7 @@ Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to c
 | Toggle Sites | ⌘3 |
 | Claude chat history | ⌘Y |
 | Save the current file | ⌘S |
+| Show or hide Notes | ⌥⌘N |
 | Switch a Markdown file between Preview and Edit | ⇧⌘V |
 
 ## Use Hiterminal tools from Claude Code

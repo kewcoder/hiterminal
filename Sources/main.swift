@@ -138,6 +138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         command(view, "Toggle Files", #selector(Workspace.toggleFiles), "2", target: workspace)
         command(view, "Toggle Sites", #selector(Workspace.toggleSites), "3", target: workspace)
         command(view, "Toggle Markdown Preview", #selector(Workspace.toggleMarkdownPreview), "V", target: workspace)
+        command(view, "Show or Hide Notes", #selector(Workspace.toggleNotes), "n", target: workspace)
+        view.items.last?.keyEquivalentModifierMask = [.command, .option]
         let term = menu("Terminal")
         command(term, "New Claude Tab", #selector(Workspace.newClaude), "t", target: workspace)
         command(term, "New Shell Tab", #selector(Workspace.newShell), "t", target: workspace)
