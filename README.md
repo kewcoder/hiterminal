@@ -89,7 +89,7 @@ Markdown files (`.md`, `.markdown`) open rendered, with headings, lists, task li
 
 ## Inspect Working Changes
 
-**Diff** shows staged and unstaged changes relative to HEAD, plus untracked files that Git does not ignore. Use the file picker to jump within the patch or the refresh button to reload it. The view also updates when the filesystem changes or the window becomes active. Large patches have display limits. Review pull requests on GitHub.
+**Diff** shows staged and unstaged changes relative to HEAD, plus untracked files that Git does not ignore. The changed files are listed on the left, each with its status (M modified, U untracked, A added, D deleted, R renamed). Click a file to see its diff, or double-click it, or click **Open in Files**, to edit it in Files. Added and removed lines are shaded green and red across the view, and code in PHP, JavaScript, TypeScript, Vue, Rust, CSS, JSON and HTML is colored by its syntax. The refresh button reloads the changes, and the view also updates when the filesystem changes or the window becomes active. Large patches have display limits. Review pull requests on GitHub.
 
 ## Continue Claude Code chats
 

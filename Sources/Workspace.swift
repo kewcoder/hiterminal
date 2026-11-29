@@ -202,6 +202,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         sites.processAction = { [weak self] name, action in self?.processAction(name, action) }
         sites.tunnelAction = { [weak self] action in self?.tunnelAction(action) }
         diff.refresh = { [weak self] in self?.scheduleRefresh(immediate: true) }
+        diff.openFile = { [weak self] path in self?.openFile(path); self?.showPanel(.files) }
         files.select = { [weak self] path in self?.openFile(path) }
         files.dirty = { [weak self] path in self?.current?.drafts[path]?.dirty == true }
         saved = Self.savedProjects()

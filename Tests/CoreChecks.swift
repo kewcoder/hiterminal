@@ -281,6 +281,55 @@ import Darwin
         try check("Environment records round-trip through JSON", saved == record)
     }
 
+    static func syntaxChecks() throws {
+        func kinds(_ line: String, _ language: CodeLanguage, _ state: inout HighlightState) -> [String] {
+            SyntaxHighlighter.tokens(line, language, &state).map { token in
+                "\((line as NSString).substring(with: token.range))=\(token.kind)"
+            }
+        }
+        var state = HighlightState()
+        try check("Languages come from the file name",
+                  CodeLanguage.detect("app/Models/User.php") == .php && CodeLanguage.detect("a/B.vue") == .vue
+                  && CodeLanguage.detect("x.tsx") == .typescript && CodeLanguage.detect("src/main.rs") == .rust
+                  && CodeLanguage.detect("composer.lock") == .json && CodeLanguage.detect("Cargo.lock") == nil
+                  && CodeLanguage.detect("README") == nil)
+        try check("PHP keywords, variables, strings, calls, types and comments are found",
+                  kinds("public function store(Request $request) { return 'ok'; } // done", .php, &state)
+                  == ["public=keyword", "function=keyword", "store=function", "Request=type", "$request=variable",
+                      "return=keyword", "'ok'=string", "// done=comment"])
+        state = HighlightState()
+        _ = kinds("const a = 1 /* starts", .typescript, &state)
+        try check("A block comment carries to the next line", state.comment == "*/"
+                  && kinds("still */ let b", .typescript, &state) == ["still */=comment", "let=keyword"] && state.comment == nil)
+        state = HighlightState()
+        _ = kinds("const s = `multi", .javascript, &state)
+        try check("A template string carries to the next line", state.quote == "`"
+                  && kinds("line ${x}` + 2", .javascript, &state) == ["line ${x}`=string", "2=number"])
+        state = HighlightState()
+        try check("Rust lifetimes, chars, macros and suffixed numbers are found",
+                  kinds("fn f<'a>(c: char) { println!(\"{}\", 'x'); let n = 0u64; }", .rust, &state)
+                  == ["fn=keyword", "f=function", "'a=type", "char=keyword", "println=function", "\"{}\"=string",
+                      "'x'=string", "let=keyword", "0u64=number"])
+        state = HighlightState()
+        let template = kinds("<button class=\"btn\" :disabled=\"busy\" @click=\"pay\">{{ total }}</button>", .vue, &state)
+        try check("Vue templates color tags, attributes, values and interpolations",
+                  template == ["<button=tag", "class=attribute", "\"btn\"=string", ":disabled=attribute", "\"busy\"=string",
+                               "@click=attribute", "\"pay\"=string", ">=tag", "{{=punctuation", "}}=punctuation", "</button=tag", ">=tag"])
+        state = HighlightState()
+        _ = kinds("<script setup lang=\"ts\">", .vue, &state)
+        try check("A Vue script block is colored as TypeScript until it closes",
+                  state.section == .script && kinds("const x: number = 1", .vue, &state) == ["const=keyword", "number=keyword", "1=number"]
+                  && kinds("</script>", .vue, &state) == ["</script=tag", ">=tag"] && state.section == .markup)
+        state = HighlightState()
+        _ = kinds("<div", .vue, &state)
+        try check("A tag's attributes continue on the next line",
+                  state.inTag && kinds("  class=\"a\">", .vue, &state) == ["class=attribute", "\"a\"=string", ">=tag"] && !state.inTag)
+        state = HighlightState()
+        try check("JSON keys and values are told apart",
+                  kinds("{\"name\": \"x\", \"ok\": true, \"n\": 2}", .json, &state)
+                  == ["\"name\"=attribute", "\"x\"=string", "\"ok\"=attribute", "true=keyword", "\"n\"=attribute", "2=number"])
+    }
+
     static func tunnelChecks() throws {
         var map = TunnelMap(domain: "example.dev", tld: "test", sites: [
             TunnelSite(domains: ["hitpay-feat-a.test", "*.hitpay-feat-a.test"], secure: true),
@@ -620,6 +669,7 @@ import Darwin
         try taskChecks(temp: temp)
         try markdownChecks()
         try tunnelChecks()
+        try syntaxChecks()
         print("\(checks) core checks passed")
     }
 }

@@ -137,75 +137,273 @@ final class FileTextView: NSTextView {
     }
 }
 
-final class DiffPane: NSObject {
+/// Colors for code in the diff, close to Xcode's default themes, for light and dark appearances.
+enum CodeColors {
+    static func dynamic(_ light: UInt32, _ dark: UInt32) -> NSColor {
+        func color(_ hex: UInt32) -> NSColor {
+            NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                    blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+        }
+        return NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? color(dark) : color(light) }
+    }
+    static let keyword = dynamic(0x9B2393, 0xFF7AB2)
+    static let string = dynamic(0xC41A16, 0xFF8170)
+    static let comment = dynamic(0x5D6C79, 0x7F8C98)
+    static let number = dynamic(0x1C00CF, 0xD9C97C)
+    static let type = dynamic(0x0B4F79, 0x5DD8FF)
+    static let function = dynamic(0x326D74, 0x67B7A4)
+    static let variable = dynamic(0x6C36A9, 0xB281EB)
+    static let attribute = dynamic(0x815F03, 0xE5C07B)
+
+    static func color(_ kind: TokenKind) -> NSColor {
+        switch kind {
+        case .keyword: return keyword
+        case .string: return string
+        case .comment: return comment
+        case .number: return number
+        case .type, .tag: return type
+        case .function: return function
+        case .variable: return variable
+        case .attribute: return attribute
+        case .punctuation: return .secondaryLabelColor
+        }
+    }
+}
+
+extension NSAttributedString.Key {
+    /// The background of a whole diff line, drawn across the view's width.
+    static let diffLine = NSAttributedString.Key("HiterminalDiffLine")
+}
+
+/// Fills each line marked with `.diffLine` across the full width, under the text and the selection.
+final class DiffLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        if let storage = textStorage {
+            let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+            storage.enumerateAttribute(.diffLine, in: characters) { value, range, _ in
+                guard let color = value as? NSColor else { return }
+                color.setFill()
+                enumerateLineFragments(forGlyphRange: glyphRange(forCharacterRange: range, actualCharacterRange: nil)) { rect, _, _, _, _ in
+                    rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: -origin.x, dy: 0).fill()
+                }
+            }
+        }
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+}
+
+final class DiffPane: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let content = NSView()
-    private let files = NSPopUpButton()
-    private let text = NSTextView()
-    private let note = label("", size: 12, color: .secondaryLabelColor)
-    private var offsets: [Int] = []
-    private var fileRow = NSView()
+    private let list = NSTableView()
+    private let fileTitle = label("", size: 12, weight: .medium, mono: true)
+    private var openButton: NSButton!
+    private let hint = label("No working changes", size: 13, color: .secondaryLabelColor)
+    private let text: NSTextView = {
+        let storage = NSTextStorage(), layout = DiffLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+        return NSTextView(frame: .zero, textContainer: container)
+    }()
+    private let note = label("", size: 11, color: .secondaryLabelColor)
+    private var detail = NSView()
     var refresh: (() -> Void)?
-    private var previous: [Patch] = []
+    /// Opens a changed file in Files.
+    var openFile: ((String) -> Void)?
+    private var patches: [Patch] = []
+    private var selectedName: String?
+    private var shownText: String?
+    private var choosing = false
 
     override init() {
         super.init()
-        files.target = self; files.action = #selector(jump)
-        files.setAccessibilityLabel("Jump to file")
         let reload = button("", "arrow.clockwise", target: self, action: #selector(reload))
         reload.toolTip = "Refresh diff"
-        let title = padded(stack([label("Working Changes", size: 19, weight: .semibold), spacer(), reload]))
-        fileRow = padded(stack([files, spacer()]), y: 5)
-        files.widthAnchor.constraint(lessThanOrEqualTo: fileRow.widthAnchor, constant: -36).isActive = true
+        let title = padded(stack([label("Changes", size: 19, weight: .semibold), spacer(), reload]))
+        let column = NSTableColumn(identifier: .init("file"))
+        list.addTableColumn(column); list.headerView = nil; list.rowHeight = 25
+        list.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        list.dataSource = self; list.delegate = self
+        list.target = self; list.doubleAction = #selector(openSelected)
+        list.setAccessibilityLabel("Changed files")
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Open in Files", action: #selector(openSelected), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Copy Path", action: #selector(copyPath), keyEquivalent: "").target = self
+        list.menu = menu
+        let listScroll = NSScrollView(); listScroll.documentView = list
+        listScroll.hasVerticalScroller = true; listScroll.autohidesScrollers = true
+        note.maximumNumberOfLines = 2; note.lineBreakMode = .byWordWrapping
+        let navigator = NSView()
+        pin(vertical([title, rule(), listScroll, rule(), padded(note, y: 7)]), in: navigator)
+
+        openButton = button("Open in Files", "doc.text", target: self, action: #selector(openSelected))
+        let header = padded(stack([fileTitle, spacer(), openButton], gap: 6))
         let scroll = textScroll(text)
         text.layoutManager?.allowsNonContiguousLayout = true
-        pin(vertical([title, fileRow, rule(), scroll, rule(), padded(note, y: 7)]), in: content)
+        pin(vertical([header, rule(), scroll]), in: detail)
+
+        let divider = NSBox(); divider.boxType = .separator
+        for view in [navigator, divider, detail] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+            view.topAnchor.constraint(equalTo: content.topAnchor).isActive = true
+            view.bottomAnchor.constraint(equalTo: content.bottomAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            navigator.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            navigator.widthAnchor.constraint(equalToConstant: 250),
+            divider.leadingAnchor.constraint(equalTo: navigator.trailingAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
+            detail.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+            detail.trailingAnchor.constraint(equalTo: content.trailingAnchor)
+        ])
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(hint)
+        NSLayoutConstraint.activate([hint.centerXAnchor.constraint(equalTo: detail.centerXAnchor),
+                                     hint.centerYAnchor.constraint(equalTo: detail.centerYAnchor)])
+        display([], message: "")
     }
+
     func display(_ patches: [Patch], message: String, force: Bool = false) {
         note.stringValue = message; note.toolTip = message
-        if !force && previous.count == patches.count && zip(previous, patches).allSatisfy({ $0.name == $1.name && $0.status == $1.status && $0.text == $1.text }) { return }
-        previous = patches; offsets = []; files.removeAllItems(); fileRow.isHidden = patches.isEmpty
-        let output = NSMutableAttributedString()
-        let font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
-        let green = NSColor.systemGreen, red = NSColor.systemRed
-        files.addItems(withTitles: patches.map { "\($0.status)   \($0.name)" })
-        for patch in patches {
-            offsets.append(output.length)
-            output.append(NSAttributedString(string: "\(patch.status)   \(patch.name)\n\n", attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor]))
-            let rendered = patch.text.utf8.count > 450_000
-                ? String(decoding: patch.text.utf8.prefix(450_000), as: UTF8.self) + "\n… File preview truncated …\n" : patch.text
-            var run = ""
-            var runColor = NSColor.labelColor
-            for line in rendered.split(separator: "\n", omittingEmptySubsequences: false) {
-                let color: NSColor
-                if line.hasPrefix("+++") || line.hasPrefix("---") { color = .secondaryLabelColor }
-                else if line.hasPrefix("+") { color = green }
-                else if line.hasPrefix("-") { color = red }
-                else if line.hasPrefix("@@") { color = .systemPurple }
-                else { color = .labelColor }
-                if color != runColor, !run.isEmpty {
-                    output.append(NSAttributedString(string: run, attributes: [.font: font, .foregroundColor: runColor]))
-                    run.removeAll(keepingCapacity: true)
-                }
-                runColor = color
-                run.append(contentsOf: line)
-                run.append("\n")
-            }
-            output.append(NSAttributedString(string: run, attributes: [.font: font, .foregroundColor: runColor]))
-            output.append(NSAttributedString(string: "\n"))
-        }
+        let same = self.patches.count == patches.count
+            && zip(self.patches, patches).allSatisfy { $0.name == $1.name && $0.status == $1.status && $0.text == $1.text }
+        if same && !force { return }
+        self.patches = patches
+        choosing = true
+        list.reloadData()
+        let index = patches.firstIndex { $0.name == selectedName } ?? (patches.isEmpty ? nil : 0)
+        if let index { list.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false); list.scrollRowToVisible(index) }
+        choosing = false
+        showSelected(force: force)
+    }
+
+    private var selected: Patch? {
+        let row = list.selectedRow
+        return patches.indices.contains(row) ? patches[row] : nil
+    }
+
+    /// Shows the selected file's diff. A refresh of the same file keeps the scroll position.
+    private func showSelected(force: Bool = false) {
+        detail.isHidden = selected == nil; hint.isHidden = selected != nil
+        hint.stringValue = note.stringValue.isEmpty || !patches.isEmpty ? "No working changes" : note.stringValue
+        guard let patch = selected else { selectedName = nil; shownText = nil; text.string = ""; return }
+        let sameFile = patch.name == selectedName
+        selectedName = patch.name
+        fileTitle.stringValue = patch.name; fileTitle.toolTip = patch.name
+        openButton.isEnabled = Self.openablePath(patch) != nil
+        guard force || !sameFile || patch.text != shownText else { return }
+        shownText = patch.text
         let origin = text.enclosingScrollView?.contentView.bounds.origin ?? .zero
-        text.textStorage?.setAttributedString(output)
-        if !force { text.enclosingScrollView?.contentView.scroll(to: origin) }
+        text.textStorage?.setAttributedString(Self.render(patch))
+        if sameFile && !force { text.enclosingScrollView?.contentView.scroll(to: origin) }
         else { text.scrollToBeginningOfDocument(nil) }
     }
-    @objc private func jump() {
-        let i = files.indexOfSelectedItem
-        guard offsets.indices.contains(i) else { return }
-        let range = NSRange(location: offsets[i], length: 1)
-        text.setSelectedRange(range); text.scrollRangeToVisible(range)
+
+    /// The worktree path Files can open for a patch: the new name of a rename, nothing for a deleted file.
+    static func openablePath(_ patch: Patch) -> String? {
+        guard patch.status != "D", patch.name != "Combined patch", patch.name != "Non-UTF-8 path" else { return nil }
+        return patch.name.components(separatedBy: " → ").last
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { patches.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let patch = patches[row]
+        let path = Self.openablePath(patch) ?? patch.name.components(separatedBy: " → ").last ?? patch.name
+        let name = (path as NSString).lastPathComponent, folder = (path as NSString).deletingLastPathComponent
+        let code = patch.status == "?" ? "U" : patch.status
+        let color: NSColor = ["A": .systemGreen, "U": .systemGreen, "D": .systemRed, "R": .systemBlue, "C": .systemBlue][code] ?? .systemOrange
+        let badge = label(code, size: 11, weight: .bold, color: color, mono: true)
+        badge.widthAnchor.constraint(equalToConstant: 12).isActive = true
+        let title = label(name, size: 12)
+        title.lineBreakMode = .byTruncatingTail
+        let place = label(folder, size: 11, color: .secondaryLabelColor)
+        place.lineBreakMode = .byTruncatingHead
+        place.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let cell = NSTableCellView()
+        cell.toolTip = ["M": "Modified", "A": "Added", "D": "Deleted", "R": "Renamed", "C": "Copied", "U": "Untracked",
+                        "T": "Type changed"][code].map { "\($0) · \(patch.name)" } ?? patch.name
+        pin(padded(stack([badge, title, place, spacer()], gap: 6), x: 6, y: 0), in: cell)
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) { if !choosing { showSelected() } }
+
+    @objc private func openSelected() {
+        let row = list.clickedRow >= 0 ? list.clickedRow : list.selectedRow
+        guard patches.indices.contains(row), let path = Self.openablePath(patches[row]) else { NSSound.beep(); return }
+        openFile?(path)
+    }
+    @objc private func copyPath() {
+        let row = list.clickedRow >= 0 ? list.clickedRow : list.selectedRow
+        guard patches.indices.contains(row) else { return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(patches[row].name, forType: .string)
     }
     @objc private func reload() { refresh?() }
+
+    private static let addedLine = NSColor.systemGreen.withAlphaComponent(0.14)
+    private static let removedLine = NSColor.systemRed.withAlphaComponent(0.14)
+    private static let hunkLine = NSColor.systemBlue.withAlphaComponent(0.08)
+
+    /// One file's patch: added and removed lines on green and red across the width, code colored by its language.
+    static func render(_ patch: Patch) -> NSAttributedString {
+        var source = patch.text.utf8.count > 450_000
+            ? String(decoding: patch.text.utf8.prefix(450_000), as: UTF8.self) + "\n… File preview truncated …\n" : patch.text
+        // The file's name heads the view, so Git's own header lines before the first hunk add nothing.
+        if let hunk = source.range(of: "\n@@") ?? (source.hasPrefix("@@") ? source.startIndex..<source.startIndex : nil) {
+            let head = source[..<hunk.lowerBound].split(separator: "\n", omittingEmptySubsequences: false).filter { line in
+                !(line.hasPrefix("diff ") || line.hasPrefix("index ") || line.hasPrefix("--- ") || line.hasPrefix("+++ "))
+            }
+            let rest = source[hunk.lowerBound...].drop { $0 == "\n" }
+            source = (head.isEmpty ? "" : head.joined(separator: "\n") + "\n") + rest
+        }
+        let rendered = source
+        let font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        let result = NSMutableAttributedString(string: rendered, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
+        let language = CodeLanguage.detect(patch.name)
+        var old = HighlightState(), new = HighlightState()
+        var location = 0
+        result.beginEditing()
+        for line in rendered.split(separator: "\n", omittingEmptySubsequences: false) {
+            let text = String(line), length = (text as NSString).length
+            defer { location += length + 1 }
+            let whole = NSRange(location: location, length: min(length + 1, result.length - location))
+            guard length > 0 else { continue }
+            let first = text.first!
+            if text.hasPrefix("+++") || text.hasPrefix("---") || text.hasPrefix("diff ") || text.hasPrefix("index ")
+                || text.hasPrefix("\\") || text.hasPrefix("new file") || text.hasPrefix("deleted file")
+                || text.hasPrefix("similarity") || text.hasPrefix("rename ") || text.hasPrefix("old mode") || text.hasPrefix("new mode") {
+                result.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: whole)
+                continue
+            }
+            if text.hasPrefix("@@") {
+                result.addAttributes([.foregroundColor: NSColor.systemPurple, .diffLine: hunkLine], range: whole)
+                old = HighlightState(); new = HighlightState()
+                continue
+            }
+            guard first == "+" || first == "-" || first == " " else { continue }
+            if first != " " {
+                result.addAttribute(.diffLine, value: first == "+" ? addedLine : removedLine, range: whole)
+                result.addAttribute(.foregroundColor, value: first == "+" ? NSColor.systemGreen : NSColor.systemRed,
+                                    range: NSRange(location: location, length: 1))
+            }
+            guard let language else { continue }
+            var state = first == "-" ? old : new
+            for token in SyntaxHighlighter.tokens(String(text.dropFirst()), language, &state) {
+                result.addAttribute(.foregroundColor, value: CodeColors.color(token.kind),
+                                    range: NSRange(location: location + 1 + token.range.location, length: token.range.length))
+            }
+            switch first {
+            case "-": old = state
+            case "+": new = state
+            default: new = state; old = state
+            }
+        }
+        result.endEditing()
+        return result
+    }
 }
 
 final class FileEditor: NSObject, NSTextViewDelegate {
