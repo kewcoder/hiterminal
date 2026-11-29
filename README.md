@@ -136,6 +136,15 @@ Each local host gets one name under the domain, so Cloudflare's free certificate
 | `hitpay-feat-a.test` | `https://hitpay-feat-a.example.com` |
 | `dashboard.hitpay-feat-a.test` (from `*.hitpay-feat-a.test`) | `https://dashboard--hitpay-feat-a.example.com` |
 
+Some apps build a host at runtime from a base domain baked into their JavaScript, such as `'api.' + VITE_APP_DOMAIN`. Under one name per host that gives `api.hitpay-feat-a.example.com`, two levels down, which the free certificate does not cover. For such an app, tick **At example.com** next to **Connect**: the worktree's first Yerd site is then served at the domain itself, and its subdomains directly under it.
+
+| Local | Public, at the domain itself |
+|---|---|
+| `hitpay-feat-a.test` | `https://example.com` |
+| `api.hitpay-feat-a.test` | `https://api.example.com` |
+
+One connected worktree can be at the domain at a time. Its other sites, and other worktrees, keep their `--` names. The domain itself also needs a proxied DNS record `@` → `<tunnel-id>.cfargotunnel.com`.
+
 The tunnel's `*.example.com` rule goes to a small proxy in Hiterminal on 127.0.0.1. It sends each request to Yerd under the local host, and changes local hosts in redirects, cookies and text responses (HTML, JSON, JavaScript, CSS) to the public ones, so the worktree works through the tunnel without changing its `.env`. Cookies scoped to a site's domain are scoped to `example.com`, so worktrees connected at the same time can share a session cookie name. Hosts that no connected worktree serves get a 404.
 
 Hiterminal writes the tunnel's config to `~/Library/Application Support/Hiterminal/tunnels/` and never changes `~/.cloudflared/config.yml`. When that file configures the same tunnel, its rules are kept. Its own rule for `*.example.com` becomes the fallback for hosts no worktree serves. If the tunnel already runs somewhere else, Hiterminal asks first, because Cloudflare would split requests between the two. The tunnel stops when Hiterminal quits and starts again with it. **Log** shows cloudflared's output. Anyone with a public URL can open the site, so disconnect a worktree when you are done.

@@ -98,6 +98,8 @@ struct Cloudflared {
 struct TunnelSite: Equatable {
     var domains: [String]
     var secure: Bool
+    /// Whether the site is served at the tunnel domain itself rather than under one label of it.
+    var apex = false
 }
 
 /// Maps public hostnames on a tunnel domain to the local Yerd hosts of the connected worktrees.
@@ -111,10 +113,26 @@ struct TunnelMap: Equatable {
 
     static let separator = "--"
 
+    /// The local domain served at the tunnel domain itself, from the first site marked `apex`. Its subdomains
+    /// then sit directly under the tunnel domain: `api.hitpay-feat-a.test` is `api.example.com`. That keeps apps
+    /// working that build hosts as `sub + "." + domain` from a domain baked into their JavaScript.
+    var apex: String? {
+        guard let site = sites.first(where: \.apex) else { return nil }
+        return site.domains.map { ($0.hasPrefix("*.") ? String($0.dropFirst(2)) : $0).lowercased() }
+            .first { $0.hasSuffix("." + tld) && !$0.contains(Self.separator) }
+    }
+
     /// The public host for a local host under the Yerd TLD, or nil when the label would not be valid.
     func publicHost(for local: String) -> String? {
         let host = local.lowercased()
         guard !domain.isEmpty, host.hasSuffix("." + tld), !host.contains(Self.separator) else { return nil }
+        if let apex {
+            if host == apex { return domain }
+            if host.hasSuffix("." + apex) {
+                let label = host.dropLast(apex.count + 1)
+                if !label.isEmpty, !label.contains("."), label.count <= 63 { return label + "." + domain }
+            }
+        }
         let label = host.dropLast(tld.count + 1).replacingOccurrences(of: ".", with: Self.separator)
         guard !label.isEmpty, label.count <= 63, !label.hasPrefix("-"), !label.hasSuffix("-") else { return nil }
         return label + "." + domain
@@ -143,9 +161,23 @@ struct TunnelMap: Equatable {
     }
 
     /// Where a request for the public host `name` goes: the local host and whether Yerd serves it over HTTPS.
+    /// A site's own name comes first, so `studio-feat-a.example.com` still reaches `studio-feat-a.test` while
+    /// another worktree is at the apex; other names fall to the apex site.
     func route(_ name: String) -> (host: String, secure: Bool)? {
-        guard let local = localHost(for: name), let site = site(serving: local) else { return nil }
+        if let local = localHost(for: name), let site = site(serving: local) { return (local, site.secure) }
+        guard let local = apexHost(for: name), let site = site(serving: local) else { return nil }
         return (local, site.secure)
+    }
+
+    /// The apex site's local host for a public host: the tunnel domain itself, or one label under it.
+    private func apexHost(for name: String) -> String? {
+        let host = name.lowercased()
+        guard let apex, !domain.isEmpty else { return nil }
+        if host == domain { return apex }
+        guard host.hasSuffix("." + domain) else { return nil }
+        let label = host.dropLast(domain.count + 1)
+        guard !label.isEmpty, !label.contains("."), !label.contains(Self.separator) else { return nil }
+        return label + "." + apex
     }
 
     /// The public addresses of a worktree's sites; wildcards show as `*--name.domain`.
@@ -170,7 +202,8 @@ struct TunnelMap: Equatable {
         let alternatives = bases.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
         let pattern = #"(https?:(?:\\?/){2})?((?:[A-Za-z0-9-]+\.)*(?:"# + alternatives + #"))(?![A-Za-z0-9-])"#
         return replace(text, pattern: pattern, lookbehindBlocked: true) { scheme, host in
-            guard self.site(serving: host) != nil, let mapped = self.publicHost(for: host) else { return nil }
+            guard self.site(serving: host) != nil || host.lowercased() == self.apex,
+                  let mapped = self.publicHost(for: host) else { return nil }
             return (scheme.map { $0.replacingOccurrences(of: "http:", with: "https:") } ?? "") + mapped
         }
     }
@@ -178,7 +211,7 @@ struct TunnelMap: Equatable {
     /// Replaces public hosts with local ones, for request headers such as `Origin` and `Referer`.
     func toLocal(_ text: String) -> String {
         guard !domain.isEmpty else { return text }
-        let pattern = #"(https?:(?:\\?/){2})?([A-Za-z0-9-]+\."# + NSRegularExpression.escapedPattern(for: domain) + #")(?![A-Za-z0-9-])"#
+        let pattern = #"(https?:(?:\\?/){2})?((?:[A-Za-z0-9-]+\.)?"# + NSRegularExpression.escapedPattern(for: domain) + #")(?![A-Za-z0-9-])"#
         return replace(text, pattern: pattern, lookbehindBlocked: true) { scheme, host in
             guard let route = self.route(host) else { return nil }
             let rewritten = scheme.map { route.secure ? $0 : $0.replacingOccurrences(of: "https:", with: "http:") } ?? ""
@@ -365,10 +398,14 @@ enum TunnelConfig {
 
     /// The config Hiterminal runs: the person's rules in order, with `*.domain` sent to the local proxy. A rule of
     /// theirs for `*.domain` takes that place, and the proxy forwards the hosts no worktree serves to its service.
+    /// With `apex`, the domain itself goes to the proxy too, unless one of their rules already names it.
     static func make(tunnel: String, credentials: String, domain: String, proxyPort: Int,
-                     userRules: [Rule]) -> (yaml: String, fallback: String?) {
+                     userRules: [Rule], apex: Bool = false) -> (yaml: String, fallback: String?) {
         let wildcard = "*." + domain
-        let ours = ["- hostname: \"\(wildcard)\"", "  service: http://127.0.0.1:\(proxyPort)"]
+        var ours = ["- hostname: \"\(wildcard)\"", "  service: http://127.0.0.1:\(proxyPort)"]
+        if apex && !userRules.contains(where: { $0.hostname?.lowercased() == domain.lowercased() }) {
+            ours = ["- hostname: \(domain)", "  service: http://127.0.0.1:\(proxyPort)"] + ours
+        }
         var body: [String] = [], placed = false, fallback: String?
         for rule in userRules {
             if rule.hostname?.lowercased() == wildcard.lowercased() && rule.path == nil {
