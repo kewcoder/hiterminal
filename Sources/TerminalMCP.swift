@@ -94,7 +94,7 @@ enum TerminalMCP {
              required: ["repo"]),
         tool("create_workspace", "Start a separate task in a new Hiterminal workspace, like New Workspace… in the app: a branch and worktree named after the task in <repo>-worktrees/<name>, listed in Projects with its own Claude Code tab and, when the repository has .yerd.toml files, its own environment. Use it when asked to start new work alongside this task. For changes this task needs in another repository, use create_task_worktree instead.",
              properties: ["name": ["type": "string", "minLength": 1, "maxLength": 100,
-                                   "description": "The task, such as Fix refund rounding. The branch and folder are named after it."],
+                                   "description": "The task, such as Fix refund rounding, or an existing branch such as feature/refunds. A new branch and the folder are named after it; an existing branch, local or on origin, becomes the workspace, and a worktree that already has it is reused."],
                           "repo": ["type": "string", "minLength": 1, "maxLength": 1024,
                                    "description": "The repository's name or path from list_projects. Omit for this worktree's repository."],
                           "base": ["type": "string", "minLength": 1, "maxLength": 255,

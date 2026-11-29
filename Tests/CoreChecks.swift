@@ -229,9 +229,40 @@ import Darwin
                   created.lastPathComponent == "fix-refund-rounding" && created.deletingLastPathComponent().lastPathComponent == "env-main-worktrees"
                   && createdRepo.branch() == "fix-refund-rounding"
                   && (try GitRepository.call(created, ["rev-parse", "HEAD"]).line) == (try GitRepository.call(repo.root, ["rev-parse", "HEAD"]).line))
-        var duplicate = false
-        do { _ = try NewWorkspace.create(from: repo.root, name: "fix refund rounding") } catch { duplicate = true }
-        try check("A task name whose folder exists is refused", duplicate)
+        let again = try NewWorkspace.make(from: repo.root, name: "fix refund rounding")
+        try check("A task whose worktree exists reopens it", !again.created && again.folder == created && again.branch == "fix-refund-rounding")
+        let stray = NewWorkspace.folder(for: main, name: "Stray folder")
+        try FileManager.default.createDirectory(at: stray, withIntermediateDirectories: true)
+        var strayRefused = false
+        do { _ = try NewWorkspace.make(from: repo.root, name: "Stray folder") } catch { strayRefused = true }
+        try check("A folder that is not a worktree of the repository is refused", strayRefused)
+        try? FileManager.default.removeItem(at: stray)
+        func git(_ args: String...) throws { _ = try GitRepository.call(repo.root, ["-c", "user.name=T", "-c", "user.email=t@example.invalid"] + args) }
+        try git("branch", "feature/refunds")
+        let typed = try NewWorkspace.make(from: repo.root, name: "feature/refunds")
+        try check("An existing branch typed as the name becomes the workspace",
+                  typed.created && !typed.newBranch && typed.branch == "feature/refunds"
+                  && typed.folder.lastPathComponent == "feature-refunds" && (try GitRepository(folder: typed.folder)).branch() == "feature/refunds")
+        let elsewhere = repo.root.deletingLastPathComponent().appendingPathComponent("elsewhere-\(UUID().uuidString.prefix(6))")
+        try git("worktree", "add", "-b", "busy-branch", elsewhere.path)
+        let busy = try NewWorkspace.make(from: repo.root, name: "busy-branch")
+        try check("A branch another worktree has reuses that worktree",
+                  !busy.created && busy.folder.resolvingSymlinksInPath().path == elsewhere.resolvingSymlinksInPath().path)
+        let gone = repo.root.deletingLastPathComponent().appendingPathComponent("gone-\(UUID().uuidString.prefix(6))")
+        try git("worktree", "add", "-b", "orphaned-branch", gone.path)
+        try FileManager.default.removeItem(at: gone)
+        let revived = try NewWorkspace.make(from: repo.root, name: "orphaned-branch")
+        try check("The branch of a deleted worktree is freed and becomes the workspace",
+                  revived.created && revived.branch == "orphaned-branch" && (try GitRepository(folder: revived.folder)).branch() == "orphaned-branch")
+        var mainBranchRefused = false
+        do { _ = try NewWorkspace.make(from: repo.root, name: try GitRepository(folder: main).branch()) } catch { mainBranchRefused = error.localizedDescription.contains("main checkout") }
+        try check("The main checkout's branch is refused with a reason", mainBranchRefused)
+        try git("remote", "add", "origin", "/nonexistent/origin.git")
+        try git("update-ref", "refs/remotes/origin/remote-only", "HEAD")
+        let remote = try NewWorkspace.make(from: repo.root, name: "remote-only")
+        try check("A branch only on origin is checked out tracking it",
+                  remote.newBranch && remote.base == "origin/remote-only"
+                  && (try GitRepository.call(remote.folder, ["rev-parse", "--abbrev-ref", "@{upstream}"]).line) == "origin/remote-only")
         _ = try GitRepository.call(repo.root, ["worktree", "remove", created.path])
         try check("An existing branch is checked out instead of created again",
                   try GitRepository(folder: NewWorkspace.create(from: repo.root, name: "Fix refund rounding")).branch() == "fix-refund-rounding")
@@ -245,7 +276,7 @@ import Darwin
             do { _ = try NewWorkspace.make(from: repo.root, name: name, base: base) } catch { refusedNames += 1 }
         }
         try check("Unknown or option-like bases and names without letters are refused", refusedNames == 3
-                  && !FileManager.default.fileExists(atPath: NewWorkspace.folder(for: repo.root, name: "Bad base").path))
+                  && !FileManager.default.fileExists(atPath: NewWorkspace.folder(for: main, name: "Bad base").path))
         let saved = try JSONDecoder().decode(EnvironmentRecord.self, from: JSONEncoder().encode(record))
         try check("Environment records round-trip through JSON", saved == record)
     }

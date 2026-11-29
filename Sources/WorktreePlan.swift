@@ -471,40 +471,93 @@ enum NewWorkspace {
             .appendingPathComponent(WorktreePlan.slug(name), isDirectory: true)
     }
 
-    /// Branches from the worktree at `root` (or from `base`, a branch or commit), or checks out the branch when it
-    /// already exists.
+    /// What `make` did: a new worktree, or one that already had the branch or folder and now serves as the workspace.
+    struct Made: Equatable {
+        var folder: URL
+        var branch: String
+        /// False when an existing worktree is reused.
+        var created: Bool
+        var newBranch: Bool
+        /// The branch or commit a new branch started from, `origin/<branch>` for a remote branch.
+        var base: String?
+    }
+
+    /// Makes the workspace's worktree, or returns the existing worktree when there already is one (see `make`).
     static func create(from root: URL, name: String, base: String? = nil) throws -> URL {
         try make(from: root, name: name, base: base).folder
     }
 
-    /// Like `create`, and tells whether the branch was new and what it started from.
-    static func make(from root: URL, name: String, base: String? = nil) throws -> (folder: URL, newBranch: Bool, base: String) {
+    /// The workspace for a task or branch name. An existing branch becomes the workspace rather than an error:
+    /// a name that is a branch as typed (`chore/dev-ports-yerd`) uses that branch, otherwise the branch is the name's
+    /// slug. A local branch is checked out, a branch only on origin is checked out tracking it, and a new branch starts
+    /// from `base` or the current branch. A branch that a worktree already has, or a folder that already is a worktree
+    /// of the repository, is returned as it is. Registrations of worktrees whose folders were deleted are pruned first,
+    /// so their branches are free again.
+    static func make(from root: URL, name: String, base: String? = nil) throws -> Made {
         guard name.unicodeScalars.contains(where: { $0.isASCII && CharacterSet.alphanumerics.contains($0) }) else {
             throw WorkspaceError("Name the task with letters or digits.")
         }
         let repo = try GitRepository(folder: root)
         let main = WorktreePlan.mainCheckout(of: repo.root)
+        _ = try? GitRepository.call(main, ["worktree", "prune"])
+        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        func has(_ ref: String) -> Bool { (try? GitRepository.call(main, ["rev-parse", "--verify", "--quiet", ref])) != nil }
+        let valid = !typed.hasPrefix("-") && (try? GitRepository.call(main, ["check-ref-format", "--branch", typed])) != nil
+        let branch = valid && (has("refs/heads/" + typed) || has("refs/remotes/origin/" + typed)) ? typed : WorktreePlan.slug(name)
         let folder = folder(for: main, name: name)
-        let branch = folder.lastPathComponent
-        guard !FileManager.default.fileExists(atPath: folder.path) else {
-            throw WorkspaceError("\(folder.path) already exists. Choose another name.")
+        let worktrees = try list(main)
+        if let path = worktrees.first(where: { $0.branch == branch })?.path {
+            guard path != canonical(main) else {
+                throw WorkspaceError("\(branch) is checked out in the main checkout, \(main.path). A workspace needs its own branch: "
+                                     + "choose another name, or switch the main checkout to another branch first.")
+            }
+            return Made(folder: URL(fileURLWithPath: path, isDirectory: true), branch: branch, created: false, newBranch: false)
+        }
+        if FileManager.default.fileExists(atPath: folder.path) {
+            guard let existing = worktrees.first(where: { $0.path == canonical(folder) }), existing.path != canonical(main) else {
+                throw WorkspaceError("\(folder.path) already exists and is not a worktree of \(main.lastPathComponent). Choose another name.")
+            }
+            return Made(folder: URL(fileURLWithPath: existing.path, isDirectory: true), branch: existing.branch ?? "",
+                        created: false, newBranch: false)
         }
         let start = base?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !start.isEmpty {
-            guard !start.hasPrefix("-"), !start.contains(where: { $0.isWhitespace || $0.isNewline }),
-                  (try? GitRepository.call(repo.root, ["rev-parse", "--verify", "--quiet", start + "^{commit}"])) != nil else {
+            guard !start.hasPrefix("-"), !start.contains(where: { $0.isWhitespace || $0.isNewline }), has(start + "^{commit}") else {
                 throw WorkspaceError("\(start) is not a branch or commit in \(main.lastPathComponent).")
             }
         }
         try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let exists = (try? GitRepository.call(repo.root, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch])) != nil
-        _ = try GitRepository.call(repo.root, exists ? ["worktree", "add", folder.path, branch]
-                                                     // A remote branch as the start would otherwise become the upstream, so a
-                                                     // plain push would go to origin/main.
-                                                     : ["worktree", "add", "--no-track", "-b", branch, folder.path, start.isEmpty ? "HEAD" : start])
-        let from = exists ? branch : start.isEmpty ? repo.branch() : start
-        return (try GitRepository(folder: folder).root, !exists, from)
+        let made: Made
+        if has("refs/heads/" + branch) {
+            _ = try GitRepository.call(main, ["worktree", "add", folder.path, branch])
+            made = Made(folder: folder, branch: branch, created: true, newBranch: false)
+        } else if has("refs/remotes/origin/" + branch) {
+            _ = try GitRepository.call(main, ["worktree", "add", "--track", "-b", branch, folder.path, "origin/" + branch])
+            made = Made(folder: folder, branch: branch, created: true, newBranch: true, base: "origin/" + branch)
+        } else {
+            // A remote branch as the start would otherwise become the upstream, so a plain push would go to origin/main.
+            _ = try GitRepository.call(main, ["worktree", "add", "--no-track", "-b", branch, folder.path, start.isEmpty ? "HEAD" : start])
+            made = Made(folder: folder, branch: branch, created: true, newBranch: true, base: start.isEmpty ? repo.branch() : start)
+        }
+        return Made(folder: try GitRepository(folder: made.folder).root, branch: made.branch, created: true,
+                    newBranch: made.newBranch, base: made.base)
     }
+
+    /// The repository's worktrees with the branch each has checked out.
+    static func list(_ main: URL) throws -> [(path: String, branch: String?)] {
+        var result: [(path: String, branch: String?)] = []
+        for block in try GitRepository.call(main, ["worktree", "list", "--porcelain"]).string.components(separatedBy: "\n\n") {
+            var path: String?, branch: String?
+            for line in block.components(separatedBy: "\n") {
+                if line.hasPrefix("worktree ") { path = canonical(URL(fileURLWithPath: String(line.dropFirst(9)), isDirectory: true)) }
+                if line.hasPrefix("branch refs/heads/") { branch = String(line.dropFirst(18)) }
+            }
+            if let path { result.append((path, branch)) }
+        }
+        return result
+    }
+
+    private static func canonical(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
 }
 
 /// A task that changes several repositories with one Claude Code session. The session runs in the task's own
@@ -551,6 +604,7 @@ enum TaskWorktree {
     /// The task's worktree in the repository whose main checkout is `main`: `<main>-worktrees/<task>` on branch
     /// `<task>`. An existing worktree of that repository on that branch is reused; any other folder there is refused.
     static func ensure(task: String, in main: URL) throws -> (folder: URL, created: Bool, base: String?) {
+        _ = try? GitRepository.call(main, ["worktree", "prune"])
         let folder = NewWorkspace.folder(for: main, name: task)
         let branch = folder.lastPathComponent
         if FileManager.default.fileExists(atPath: folder.path) {

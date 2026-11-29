@@ -508,7 +508,8 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let branch = (try? GitRepository(folder: root))?.branch() ?? "the current branch"
         let main = WorktreePlan.mainCheckout(of: root)
         alert.informativeText = "Hiterminal creates a branch and worktree named after the task, from \(branch), in "
-            + "\(main.lastPathComponent)-worktrees, then opens it with a Claude Code tab and its own environment."
+            + "\(main.lastPathComponent)-worktrees, then opens it with a Claude Code tab and its own environment. "
+            + "Type an existing branch, such as feature/refunds, to open it as the workspace."
         alert.accessoryView = field
         alert.addButton(withTitle: "Create"); alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
@@ -523,21 +524,23 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// checkout's `.yerd.toml` files allow it.
     func createWorkspace(named name: String, from root: URL, completion: ((URL?) -> Void)? = nil) {
         environmentQueue.async { [weak self] in
-            let result = Result { try NewWorkspace.create(from: root, name: name) }
+            let result = Result { try NewWorkspace.make(from: root, name: name) }
             let ready: Bool
-            if case .success(let folder) = result {
-                let main = WorktreePlan.mainCheckout(of: folder)
-                let plan = try? WorktreePlan.make(main: main, worktree: folder.lastPathComponent).available(in: folder)
+            if case .success(let made) = result {
+                let main = WorktreePlan.mainCheckout(of: made.folder)
+                let plan = try? WorktreePlan.make(main: main, worktree: made.folder.lastPathComponent).available(in: made.folder)
                 ready = plan?.isEmpty == false && YerdClient() != nil
             } else { ready = false }
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch result {
-                case .success(let folder):
+                case .success(let made):
+                    let folder = made.folder
                     let target = self.mainWindow ?? self
                     target.open(folder)
                     target.present(restore: false)
-                    if ready { target.setUpEnvironment() }
+                    // An existing worktree keeps the environment it has.
+                    if ready && target.current?.prefs.environment == nil { target.setUpEnvironment() }
                     completion?(folder)
                 case .failure(let error):
                     let alert = NSAlert(); alert.messageText = "Could not create the workspace"
@@ -1064,7 +1067,7 @@ extension Workspace {
             completion(.failure(error)); return
         }
         environmentQueue.async { [weak self] in
-            let result = Result { () -> (made: (folder: URL, newBranch: Bool, base: String), plan: Bool) in
+            let result = Result { () -> (made: NewWorkspace.Made, plan: Bool) in
                 let made = try NewWorkspace.make(from: main, name: name, base: base)
                 let plan = try? WorktreePlan.make(main: main, worktree: made.folder.lastPathComponent).available(in: made.folder)
                 return (made, plan?.isEmpty == false && YerdClient() != nil)
@@ -1073,14 +1076,19 @@ extension Workspace {
                 guard let self else { completion(.failure(WorkspaceError("Hiterminal is closing."))); return }
                 completion(Result {
                     let (made, plan) = try result.get()
+                    if !made.created, let reason = self.conflict(at: made.folder.path, root: self.taskRoot(of: caller.path)) {
+                        throw WorkspaceError(reason)
+                    }
                     let target = self.mainWindow ?? self
                     let state = target.prepare(try GitRepository(folder: made.folder), startWithClaude: true)
                     target.persist(); target.refreshSidebar()
                     if open { target.open(made.folder); target.present(restore: false) }
                     if plan && state.prefs.environment == nil { target.setUpEnvironment(state, quietly: true) }
                     var record = RepositoryRecord(name: main.lastPathComponent, path: main.path, worktree: made.folder.path,
-                                                  branch: made.folder.lastPathComponent, role: "a new workspace with its own Claude Code tab",
-                                                  created: made.newBranch, basedOn: made.base)
+                                                  branch: made.branch,
+                                                  role: made.created ? "a new workspace with its own Claude Code tab"
+                                                      : "an existing worktree of this branch, now a workspace in Projects with a Claude Code tab",
+                                                  created: made.created, basedOn: made.base)
                     record.access = "This session cannot edit it. Its own Claude Code tab works there; open it in Hiterminal's Projects."
                         + (plan ? " Hiterminal is setting up its environment; Sites shows its URLs." : "")
                     return record
