@@ -123,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         command(view, "Toggle Diff", #selector(Workspace.toggleDiff), "1", target: workspace)
         command(view, "Toggle Files", #selector(Workspace.toggleFiles), "2", target: workspace)
         command(view, "Toggle Sites", #selector(Workspace.toggleSites), "3", target: workspace)
+        command(view, "Toggle Markdown Preview", #selector(Workspace.toggleMarkdownPreview), "V", target: workspace)
         let term = menu("Terminal")
         command(term, "New Claude Tab", #selector(Workspace.newClaude), "t", target: workspace)
         command(term, "New Shell Tab", #selector(Workspace.newShell), "t", target: workspace)

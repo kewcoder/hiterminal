@@ -193,15 +193,28 @@ final class FileEditor: NSObject, NSTextViewDelegate {
     private var saveButton: NSButton!, compareButton: NSButton!, reloadButton: NSButton!
     private var draft: FileDraft?
     private var comparison: NSWindow?
+    private let preview = MarkdownPreview()
+    private let mode = NSSegmentedControl(labels: ["Preview", "Edit"], trackingMode: .selectOne, target: nil, action: nil)
+    private var textArea: NSScrollView!
+    /// Whether each Markdown file shows its rendered preview, as last chosen in this session.
+    private var previewing: [String: Bool] = [:]
     var didEdit: (() -> Void)?
+    /// Opens another worktree file, for links in the Markdown preview.
+    var openPath: ((String) -> Void)? {
+        get { preview.openPath } set { preview.openPath = newValue }
+    }
     override init() {
         super.init()
         editor.delegate = self
         saveButton = button("Save", target: self, action: #selector(save))
         compareButton = button("Compare", target: self, action: #selector(compare))
         reloadButton = button("Reload", target: self, action: #selector(reloadDisk))
-        let title = padded(stack([filename, spacer(), compareButton, reloadButton, saveButton], gap: 6))
-        pin(vertical([title, rule(), textScroll(editor, editable: true), rule(), padded(status, y: 7)]), in: content)
+        mode.target = self; mode.action = #selector(switchMode); mode.controlSize = .small
+        mode.setAccessibilityLabel("Markdown view")
+        mode.setToolTip("Rendered Markdown", forSegment: 0); mode.setToolTip("Edit the file as text", forSegment: 1)
+        let title = padded(stack([filename, spacer(), mode, compareButton, reloadButton, saveButton], gap: 6))
+        textArea = textScroll(editor, editable: true)
+        pin(vertical([title, rule(), textArea, preview.view, rule(), padded(status, y: 7)]), in: content)
     }
     func show(_ draft: FileDraft?, path: String, error: String? = nil) {
         self.draft = draft; filename.stringValue = path; filename.toolTip = path
@@ -212,6 +225,32 @@ final class FileEditor: NSObject, NSTextViewDelegate {
             status.stringValue = "Read-only"; status.toolTip = error
             editor.string = error
         }
+        showMode()
+    }
+    /// Markdown files open rendered unless the draft has unsaved edits or the file does not exist yet.
+    private var showsPreview: Bool {
+        guard let draft, MarkdownHTML.isMarkdown(draft.relativePath) else { return false }
+        return previewing[draft.relativePath] ?? (!draft.dirty && draft.baseline != nil)
+    }
+    private func showMode() {
+        let markdown = draft.map { MarkdownHTML.isMarkdown($0.relativePath) } ?? false
+        let rendered = showsPreview
+        mode.isHidden = !markdown; mode.selectedSegment = rendered ? 0 : 1
+        textArea.isHidden = rendered; preview.view.isHidden = !rendered
+        if rendered, let draft { preview.render(draft.text, path: draft.relativePath, root: draft.root) }
+        else if !markdown { preview.clear() }
+    }
+    @objc private func switchMode() {
+        guard let draft else { return }
+        previewing[draft.relativePath] = mode.selectedSegment == 0
+        showMode()
+        if mode.selectedSegment == 1 { content.window?.makeFirstResponder(editor) }
+    }
+    /// Switches the open Markdown file between its preview and the text editor.
+    func toggleMarkdown() {
+        guard !mode.isHidden else { return }
+        mode.selectedSegment = mode.selectedSegment == 0 ? 1 : 0
+        switchMode()
     }
     func checkDisk() {
         guard let draft else { return }

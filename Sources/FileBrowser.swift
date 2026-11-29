@@ -58,6 +58,7 @@ final class FileBrowser: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
             hint.centerYAnchor.constraint(equalTo: editor.content.centerYAnchor)
         ])
         editor.didEdit = { [weak self] in self?.outline.needsDisplay = true }
+        editor.openPath = { [weak self] in self?.select?($0) }
         editor.content.isHidden = true
     }
     func showRoot(_ url: URL) {

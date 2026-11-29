@@ -239,6 +239,49 @@ import Darwin
         try check("Environment records round-trip through JSON", saved == record)
     }
 
+    static func markdownChecks() throws {
+        let html = MarkdownHTML.body("""
+        # Title *one*
+        ## Title one
+
+        Text with **bold**, `a<b>`, ~~old~~ and [docs](docs/a.md#x).
+
+        3. three
+        4. four
+
+        - [ ] todo
+        - [x] done
+
+        ```swift
+        let a = 1 < 2
+        ```
+
+        | A | B |
+        |:--|--:|
+        | 1 | 2 |
+
+        ![logo](img/logo.png)
+        """)
+        try check("Markdown headings get unique anchors", html.contains("<h1 id=\"title-one\">Title <em>one</em></h1>")
+                  && html.contains("<h2 id=\"title-one-1\">"))
+        try check("Markdown inline styles, code and links render",
+                  html.contains("<strong>bold</strong>") && html.contains("<code>a&lt;b&gt;</code>")
+                  && html.contains("<del>old</del>") && html.contains("<a href=\"docs/a.md#x\">docs</a>"))
+        try check("Markdown ordered lists keep their start number", html.contains("<ol start=\"3\"><li><p>three</p></li>"))
+        try check("Markdown task lists render checkboxes",
+                  html.contains("<input type=\"checkbox\" disabled> todo") && html.contains("disabled checked> done"))
+        try check("Markdown code blocks are escaped and keep their language",
+                  html.contains("<pre data-language=\"swift\"><code>let a = 1 &lt; 2</code></pre>"))
+        try check("Markdown tables keep column alignment",
+                  html.contains("<th>A</th><th style=\"text-align:right\">B</th>") && html.contains("<td style=\"text-align:right\">2</td>"))
+        try check("Markdown images keep relative paths", html.contains("<img src=\"img/logo.png\" alt=\"logo\">"))
+        let page = MarkdownHTML.page("x", title: "<a>")
+        try check("The Markdown page blocks scripts and escapes its title",
+                  page.contains("default-src 'none'") && !page.contains("script-src") && page.contains("<title>&lt;a&gt;</title>"))
+        try check("Markdown files are recognised by extension",
+                  MarkdownHTML.isMarkdown("docs/README.MD") && MarkdownHTML.isMarkdown("a.markdown") && !MarkdownHTML.isMarkdown("a.txt"))
+    }
+
     static func taskChecks(temp: URL) throws {
         let base = temp.appendingPathComponent("tasks", isDirectory: true).resolvingSymlinksInPath()
         let remote = base.appendingPathComponent("backend.git"), seed = base.appendingPathComponent("seed")
@@ -447,6 +490,7 @@ import Darwin
         try environmentChecks(temp: temp)
         try updateChecks(temp: temp)
         try taskChecks(temp: temp)
+        try markdownChecks()
         print("\(checks) core checks passed")
     }
 }

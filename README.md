@@ -79,6 +79,8 @@ Search by name or relative path, including hidden and Git-ignored files such as 
 
 The editor supports UTF-8 text files smaller than 8 MiB and preserves file permissions, BOMs, and line endings when saving. If the file changes on disk while you have edits, **Compare** shows the disk and draft versions. **Reload** asks before discarding the draft. Drafts stay in memory. Binary files and symbolic links display a status when opened.
 
+Markdown files (`.md`, `.markdown`) open rendered, with headings, lists, task lists, tables, code blocks and images from the worktree. Switch between **Preview** and **Edit** above the file, or press ⇧⌘V. The choice is kept per file while the app runs. A file with unsaved edits, or one that does not exist yet, opens in **Edit**. Links to other files in the worktree open them in Files, and web links open in your browser. The preview never runs scripts from the file.
+
 ## Inspect Working Changes
 
 **Diff** shows staged and unstaged changes relative to HEAD, plus untracked files that Git does not ignore. Use the file picker to jump within the patch or the refresh button to reload it. The view also updates when the filesystem changes or the window becomes active. Large patches have display limits. Review pull requests on GitHub.
@@ -132,6 +134,7 @@ Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to c
 | Toggle Sites | ⌘3 |
 | Claude chat history | ⌘Y |
 | Save the current file | ⌘S |
+| Switch a Markdown file between Preview and Edit | ⇧⌘V |
 
 ## Use Hiterminal tools from Claude Code
 

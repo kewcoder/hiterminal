@@ -731,6 +731,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         } catch { files.show(nil, path: path, error: error.localizedDescription) }
     }
     @objc func saveFile() { if current?.prefs.panel == .files { files.editor.save() } }
+    @objc func toggleMarkdownPreview() { if current?.prefs.panel == .files { files.editor.toggleMarkdown() } }
     private var visibleDeck: TerminalDeck? {
         guard current?.prefs.panel == .terminal else { return nil }
         return current?.deck
