@@ -107,6 +107,29 @@ final class ChangeWatch {
     }
 }
 
+/// A thin strip on a pane's edge that resizes it: drag to change the width, double-click to reset it.
+final class ResizeHandle: NSView {
+    /// The horizontal distance from where the drag started.
+    var dragged: ((CGFloat) -> Void)?
+    var began: (() -> Void)?
+    var ended: (() -> Void)?
+    var reset: (() -> Void)?
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { reset?(); ended?(); return }
+        guard let window else { return }
+        let start = event.locationInWindow.x
+        began?()
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            dragged?(next.locationInWindow.x - start)
+            if next.type == .leftMouseUp { break }
+        }
+        ended?()
+    }
+}
+
 final class FileTextView: NSTextView {
     var newline = "\n"
     override func insertNewline(_ sender: Any?) {

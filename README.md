@@ -37,7 +37,7 @@ The local shell is available immediately. To use a Claude Code tab, install Clau
 
 ## Work with projects
 
-Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. A project's worktrees are listed under it. Use the toolbar sidebar button to show or hide **Projects**.
+Click **+** in the **Projects** sidebar and choose a Git repository or worktree folder. Click an entry to switch projects. A project's worktrees are listed under it. Use the toolbar sidebar button to show or hide **Projects**. Drag the sidebar's right edge to change its width, or double-click the edge to reset it.
 
 Worktrees you are not looking at keep running. A spinner next to a worktree means its Claude Code tab is working. A dot means Claude Code stopped there, because it finished or needs your permission, and the Dock icon counts those worktrees. Opening the worktree clears the dot. A command that Claude Code runs through Hiterminal's MCP tools opens in its own worktree without switching the window.
 

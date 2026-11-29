@@ -48,6 +48,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var sidebarButton: NSButton?
     private var mainLeading: NSLayoutConstraint?
     private var sidebarLeading: NSLayoutConstraint?
+    private var sidebarWidth: NSLayoutConstraint?
+    private var sidebarHandle: ResizeHandle?
+    private static let sidebarWidths: ClosedRange<CGFloat> = 150...420
+    private static let defaultSidebarWidth: CGFloat = 190
     var didBecomeKey: (() -> Void)?
     var closeMainWindow: (() -> Void)?
     var onUpdate: (() -> Void)?
@@ -131,6 +135,16 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             sidebar.leadingAnchor.constraint(equalTo: body.leadingAnchor)
         ])
         sidebarLeading = main.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 1)
+        let handle = makeSidebarHandle()
+        handle.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(handle)
+        NSLayoutConstraint.activate([
+            handle.topAnchor.constraint(equalTo: body.topAnchor),
+            handle.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            handle.centerXAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            handle.widthAnchor.constraint(equalToConstant: 8)
+        ])
+        sidebarHandle = handle
         setProjectsHidden(separate || UserDefaults.standard.bool(forKey: "projectsHidden"))
         stage.wantsLayer = true; stage.layer?.backgroundColor = graphite.cgColor
         terminalPage = NSView()
@@ -459,7 +473,30 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             sidebarLeading?.isActive = true
         }
         sidebar?.isHidden = hidden
+        sidebarHandle?.isHidden = hidden
         sidebarButton?.state = hidden ? .off : .on
+    }
+
+    /// Drag the sidebar's edge to change its width; double-click it for the default width. The width is kept.
+    private func makeSidebarHandle() -> ResizeHandle {
+        let handle = ResizeHandle()
+        handle.toolTip = "Drag to resize Projects. Double-click to reset."
+        handle.setAccessibilityLabel("Resize Projects")
+        var start: CGFloat = Self.defaultSidebarWidth
+        handle.began = { [weak self] in start = self?.sidebarWidth?.constant ?? Self.defaultSidebarWidth }
+        handle.dragged = { [weak self] offset in
+            guard let self else { return }
+            let range = Self.sidebarWidths
+            // Leave the terminal at least 360 points.
+            let limit = min(range.upperBound, max(range.lowerBound, self.body.bounds.width - 360))
+            self.sidebarWidth?.constant = min(limit, max(range.lowerBound, (start + offset).rounded()))
+        }
+        handle.reset = { [weak self] in self?.sidebarWidth?.constant = Self.defaultSidebarWidth }
+        handle.ended = { [weak self] in
+            guard let width = self?.sidebarWidth?.constant else { return }
+            UserDefaults.standard.set(Double(width), forKey: "sidebarWidth")
+        }
+        return handle
     }
 
     private func makeSidebar() -> NSView {
@@ -501,7 +538,11 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         let sidebar = NSView()
         sidebar.wantsLayer = true
         sidebar.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        sidebar.widthAnchor.constraint(equalToConstant: 190).isActive = true
+        let saved = CGFloat(UserDefaults.standard.double(forKey: "sidebarWidth"))
+        let width = sidebar.widthAnchor.constraint(equalToConstant: saved > 0
+            ? min(Self.sidebarWidths.upperBound, max(Self.sidebarWidths.lowerBound, saved)) : Self.defaultSidebarWidth)
+        width.isActive = true
+        sidebarWidth = width
         pin(vertical([header, scroll, rule(), padded(branchLabel, x: 12, y: 8)]), in: sidebar)
         return sidebar
     }
