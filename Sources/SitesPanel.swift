@@ -16,6 +16,26 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var processes: [ProcessRow] = []
     }
 
+    /// The Cloudflare tunnel section.
+    struct TunnelModel {
+        var installed = false
+        var version: String?
+        var loggedIn = false
+        var loading = true
+        var error: String?
+        var tunnels: [(id: String, title: String)] = []
+        var selected: String?
+        var domain = ""
+        var hasCredentials = false
+        var dnsReady: Bool?
+        var running = false
+        var connections = 0
+        var lastError: String?
+        var hasSites = false
+        var connected = false
+        var urls: [String] = []
+    }
+
     struct ProcessRow: Equatable {
         var name: String
         var state: String
@@ -29,6 +49,15 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     var setUp: (() -> Void)?
     var remove: (() -> Void)?
     var processAction: ((String, String) -> Void)?
+    var tunnelAction: ((String) -> Void)?
+    private(set) var tunnelModel = TunnelModel()
+    private let tunnelState = label("", size: 12, color: .secondaryLabelColor)
+    private let tunnelShare = label("", size: 12, color: .secondaryLabelColor, mono: true)
+    private let tunnelPopup = NSPopUpButton()
+    private let domainField = NSTextField()
+    private var installButton: NSButton!, loginButton: NSButton!, startButton: NSButton!, logButton: NSButton!
+    private var connectButton: NSButton!, openTunnelButton: NSButton!, copyTunnelButton: NSButton!
+    private var tunnelControls: NSView!, shareControls: NSView!
     private(set) var model = Model()
     private let title = label("Sites", size: 15, weight: .semibold)
     private let yerdState = label("", size: 12, color: .secondaryLabelColor)
@@ -76,11 +105,127 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         processScroll.drawsBackground = false
         processScroll.heightAnchor.constraint(equalToConstant: 132).isActive = true
         let processes = padded(vertical([processHeading, processScroll]), x: 14, y: 6)
-        pin(vertical([header, rule(), environment, rule(), processes, rule(), scroll]), in: content)
+        pin(vertical([header, rule(), environment, rule(), makeTunnelSection(), rule(), processes, rule(), scroll]), in: content)
         content.wantsLayer = true
         content.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
         update(Model())
     }
+
+    private func makeTunnelSection() -> NSView {
+        installButton = button("Install", "arrow.down.circle", target: self, action: #selector(tunnelButton(_:)))
+        installButton.identifier = .init("install")
+        loginButton = button("Log In", "person.crop.circle", target: self, action: #selector(tunnelButton(_:)))
+        loginButton.identifier = .init("login")
+        startButton = button("Start", "play.fill", target: self, action: #selector(tunnelButton(_:)))
+        logButton = button("Log", "text.alignleft", target: self, action: #selector(tunnelButton(_:)))
+        logButton.identifier = .init("log")
+        connectButton = button("Connect", "link", target: self, action: #selector(tunnelButton(_:)))
+        openTunnelButton = button("Open", "safari", target: self, action: #selector(tunnelButton(_:)))
+        openTunnelButton.identifier = .init("open")
+        copyTunnelButton = button("", "doc.on.doc", target: self, action: #selector(tunnelButton(_:)))
+        copyTunnelButton.identifier = .init("copy"); copyTunnelButton.toolTip = "Copy public URLs"
+        let reload = button("", "arrow.clockwise", target: self, action: #selector(tunnelButton(_:)))
+        reload.identifier = .init("refresh"); reload.toolTip = "Read tunnels from Cloudflare"
+        tunnelPopup.target = self; tunnelPopup.action = #selector(chooseTunnel)
+        tunnelPopup.setAccessibilityLabel("Cloudflare tunnel")
+        tunnelPopup.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
+        domainField.placeholderString = "example.com"
+        domainField.toolTip = "The Cloudflare domain this tunnel serves. Worktree sites get one name each under it."
+        domainField.target = self; domainField.action = #selector(domainChanged)
+        domainField.cell?.sendsActionOnEndEditing = true
+        domainField.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        domainField.setAccessibilityLabel("Tunnel domain")
+        for text in [tunnelState, tunnelShare] {
+            text.maximumNumberOfLines = 0; text.lineBreakMode = .byWordWrapping; text.isSelectable = true
+            text.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        }
+        tunnelControls = stack([tunnelPopup, domainField, startButton, logButton, spacer()], gap: 6)
+        shareControls = stack([connectButton, openTunnelButton, copyTunnelButton, spacer()], gap: 6)
+        return padded(vertical([
+            stack([label("Cloudflare Tunnel", size: 13, weight: .semibold), spacer(), installButton, loginButton, reload], gap: 6),
+            tunnelControls, tunnelState, shareControls, tunnelShare
+        ]), x: 14, y: 8)
+    }
+
+    func updateTunnel(_ model: TunnelModel) {
+        tunnelModel = model
+        installButton.isHidden = model.installed || model.loading
+        loginButton.isHidden = !model.installed || model.loggedIn || model.loading
+        let ready = model.installed && model.loggedIn
+        tunnelControls.isHidden = !ready
+        shareControls.isHidden = !ready || model.tunnels.isEmpty
+        tunnelShare.isHidden = shareControls.isHidden
+
+        tunnelPopup.removeAllItems()
+        for tunnel in model.tunnels {
+            tunnelPopup.addItem(withTitle: tunnel.title)
+            tunnelPopup.lastItem?.representedObject = tunnel.id
+        }
+        if !model.tunnels.isEmpty { tunnelPopup.menu?.addItem(.separator()) }
+        tunnelPopup.addItem(withTitle: "New Tunnel…"); tunnelPopup.lastItem?.representedObject = "create"
+        if let index = model.tunnels.firstIndex(where: { $0.id == model.selected }) { tunnelPopup.selectItem(at: index) }
+        tunnelPopup.isEnabled = !model.running
+        if domainField.currentEditor() == nil { domainField.stringValue = model.domain }
+        domainField.isEnabled = !model.running
+
+        startButton.title = model.running ? "Stop" : "Start"
+        startButton.image = NSImage(systemSymbolName: model.running ? "stop.fill" : "play.fill", accessibilityDescription: nil)
+        startButton.identifier = .init(model.running ? "stop" : "start")
+        startButton.isEnabled = model.running || (model.selected != nil && model.hasCredentials && model.domain.contains("."))
+
+        var lines: [String] = []
+        if model.loading && !model.installed {
+            lines.append("Looking for cloudflared…")
+        } else if !model.installed {
+            lines.append("cloudflared is not installed. Install runs brew install cloudflared in a terminal.")
+        } else if !model.loggedIn {
+            lines.append("cloudflared \(model.version ?? "") · Log in to Cloudflare to list your tunnels, then refresh.")
+        } else if let error = model.error {
+            lines.append(error)
+        } else if model.tunnels.isEmpty {
+            lines.append(model.loading ? "Reading tunnels…" : "No tunnels on this account yet. Choose New Tunnel… to create one.")
+        } else {
+            if model.running {
+                lines.append(model.connections > 0
+                             ? "Running · \(model.connections) connection\(model.connections == 1 ? "" : "s") to Cloudflare"
+                             : "Starting…")
+            } else {
+                lines.append("Stopped" + (model.lastError.map { " · " + $0 } ?? ""))
+            }
+            if !model.hasCredentials {
+                lines.append("This tunnel's credentials are not in ~/.cloudflared, so it can only run on the computer that created it.")
+            }
+            if model.dnsReady == false, let id = model.selected, !model.domain.isEmpty {
+                lines.append("*.\(model.domain) does not resolve yet. In Cloudflare DNS, add a proxied CNAME record: *  →  \(id).cfargotunnel.com")
+            }
+        }
+        tunnelState.stringValue = lines.joined(separator: "\n")
+
+        connectButton.title = model.connected ? "Disconnect" : "Connect"
+        connectButton.image = NSImage(systemSymbolName: model.connected ? "xmark.circle" : "link", accessibilityDescription: nil)
+        connectButton.identifier = .init(model.connected ? "disconnect" : "connect")
+        connectButton.isEnabled = model.connected || (model.hasSites && model.selected != nil)
+        openTunnelButton.isHidden = !model.connected || !model.running
+        copyTunnelButton.isHidden = !model.connected || model.urls.isEmpty
+        if !model.hasSites {
+            tunnelShare.stringValue = "This worktree has no Yerd sites to share. Set up its environment first."
+        } else if model.connected {
+            tunnelShare.stringValue = (model.running ? "" : "Shared when the tunnel runs:\n") + model.urls.joined(separator: "\n")
+        } else {
+            tunnelShare.stringValue = "Connect to share this worktree's sites:\n" + model.urls.joined(separator: "\n")
+        }
+    }
+
+    @objc private func tunnelButton(_ sender: NSButton) {
+        if let action = sender.identifier?.rawValue { tunnelAction?(action) }
+    }
+
+    @objc private func chooseTunnel() {
+        guard let value = tunnelPopup.selectedItem?.representedObject as? String else { return }
+        tunnelAction?(value == "create" ? "create" : "select:" + value)
+    }
+
+    @objc private func domainChanged() { tunnelAction?("domain:" + domainField.stringValue) }
 
     private func configure(_ table: NSTableView, columns: [(String, String, CGFloat)]) {
         for (id, name, width) in columns {

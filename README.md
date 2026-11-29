@@ -114,7 +114,27 @@ What Hiterminal cannot work out from `.yerd.toml` stays yours to run in the work
 
 The MCP server also offers `environment_status`, `read_process_log` and `restart_process`, so Claude Code can find its worktree's URLs and read a failing app's output itself.
 
-## Connect Claude Code to Chrome
+## Share a worktree through a Cloudflare tunnel
+
+**Sites** has a **Cloudflare Tunnel** section that runs one of your Cloudflare tunnels and shares the sites of the worktrees you connect to it. Hiterminal does not use `yerd tunnel`.
+
+1. Install `cloudflared` (**Install** runs `brew install cloudflared` in a terminal) and click **Log In** (`cloudflared tunnel login`), then refresh.
+2. Choose a tunnel, or **New Tunnel…** to create one. A tunnel created on another computer runs only where its credentials file is.
+3. Enter the domain the tunnel serves, such as `example.com`. The domain must be on your Cloudflare account, with a proxied DNS record `*` → `<tunnel-id>.cfargotunnel.com`. Hiterminal tells you when `*.example.com` does not resolve.
+4. Open a worktree with Yerd sites and click **Connect**. The tunnel starts if it is not running.
+
+Each local host gets one name under the domain, so Cloudflare's free certificate covers it, wildcards included:
+
+| Local | Public |
+|---|---|
+| `hitpay-feat-a.test` | `https://hitpay-feat-a.example.com` |
+| `dashboard.hitpay-feat-a.test` (from `*.hitpay-feat-a.test`) | `https://dashboard--hitpay-feat-a.example.com` |
+
+The tunnel's `*.example.com` rule goes to a small proxy in Hiterminal on 127.0.0.1. It sends each request to Yerd under the local host, and changes local hosts in redirects, cookies and text responses (HTML, JSON, JavaScript, CSS) to the public ones, so the worktree works through the tunnel without changing its `.env`. Cookies scoped to a site's domain are scoped to `example.com`, so worktrees connected at the same time can share a session cookie name. Hosts that no connected worktree serves get a 404.
+
+Hiterminal writes the tunnel's config to `~/Library/Application Support/Hiterminal/tunnels/` and never changes `~/.cloudflared/config.yml`. When that file configures the same tunnel, its rules are kept. Its own rule for `*.example.com` becomes the fallback for hosts no worktree serves. If the tunnel already runs somewhere else, Hiterminal asks first, because Cloudflare would split requests between the two. The tunnel stops when Hiterminal quits and starts again with it. **Log** shows cloudflared's output. Anyone with a public URL can open the site, so disconnect a worktree when you are done.
+
+
 
 Hiterminal starts Claude Code with `--chrome`. Run `/chrome` in the session to connect the official extension in your external Chrome browser. Claude Code handles sign-in and approvals. [Claude in Chrome documentation](https://code.claude.com/docs/en/chrome)
 

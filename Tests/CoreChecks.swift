@@ -239,6 +239,92 @@ import Darwin
         try check("Environment records round-trip through JSON", saved == record)
     }
 
+    static func tunnelChecks() throws {
+        var map = TunnelMap(domain: "example.dev", tld: "test", sites: [
+            TunnelSite(domains: ["hitpay-feat-a.test", "*.hitpay-feat-a.test"], secure: true),
+            TunnelSite(domains: ["studio-feat-a.test"], secure: false)
+        ])
+        try check("Local hosts get one label under the tunnel domain",
+                  map.publicHost(for: "dashboard.hitpay-feat-a.test") == "dashboard--hitpay-feat-a.example.dev"
+                  && map.publicHost(for: "hitpay-feat-a.test") == "hitpay-feat-a.example.dev"
+                  && map.publicHost(for: "a--b.test") == nil && map.publicHost(for: "x.localhost") == nil)
+        try check("Public hosts route to connected sites, wildcards included",
+                  map.route("dashboard--hitpay-feat-a.example.dev").map { "\($0.host) \($0.secure)" } == "dashboard.hitpay-feat-a.test true"
+                  && map.route("studio-feat-a.example.dev")?.secure == false
+                  && map.route("a--b--hitpay-feat-a.example.dev") == nil
+                  && map.route("hitpay.example.dev") == nil && map.route("x.y.example.dev") == nil)
+        try check("Page text and redirects use the public hosts over HTTPS",
+                  map.toPublic("<a href=\"http://studio-feat-a.test/x\">https://api.hitpay-feat-a.test/v1</a> ok@hitpay-feat-a.test hitpay-feat-a.testing")
+                  == "<a href=\"https://studio-feat-a.example.dev/x\">https://api--hitpay-feat-a.example.dev/v1</a> ok@hitpay-feat-a.test hitpay-feat-a.testing")
+        try check("Escaped JSON URLs are rewritten too",
+                  map.toPublic(#"{"url":"https:\/\/hitpay-feat-a.test\/a"}"#) == #"{"url":"https:\/\/hitpay-feat-a.example.dev\/a"}"#)
+        try check("Origin and Referer go back to local hosts",
+                  map.toLocal("https://dashboard--hitpay-feat-a.example.dev/login") == "https://dashboard.hitpay-feat-a.test/login"
+                  && map.toLocal("https://studio-feat-a.example.dev") == "http://studio-feat-a.test"
+                  && map.toLocal("https://other.example.dev") == "https://other.example.dev")
+        try check("Cookies for a site and its subdomains move to the tunnel domain",
+                  map.cookieToPublic("s=1; Path=/; Domain=.hitpay-feat-a.test; Secure") == "s=1; Path=/; Domain=example.dev; Secure"
+                  && map.cookieToPublic("s=1; Domain=.other.test") == "s=1; Domain=.other.test")
+        try check("Public URLs list each site once, with wildcards marked",
+                  map.publicURLs(for: map.sites) == ["https://hitpay-feat-a.example.dev", "https://*--hitpay-feat-a.example.dev",
+                                                     "https://studio-feat-a.example.dev"])
+        let request = HTTPHead(Data("GET /a HTTP/1.1\r\nHost: dashboard--hitpay-feat-a.example.dev\r\nAccept-Encoding: gzip\r\nOrigin: https://hitpay-feat-a.example.dev\r\nConnection: keep-alive".utf8))!
+        let local = HTTPHead.localRequest(request, host: "dashboard.hitpay-feat-a.test", map: map)
+        try check("Requests reach Yerd with the local host, one per connection and unencoded",
+                  local.value("host") == "dashboard.hitpay-feat-a.test" && local.value("Accept-Encoding") == nil
+                  && local.value("Connection") == "close" && local.value("Origin") == "https://hitpay-feat-a.test"
+                  && local.value("X-Forwarded-Proto") == "https")
+        let upgrade = HTTPHead(Data("GET /ws HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade".utf8))!
+        try check("WebSocket upgrades keep their connection headers",
+                  HTTPHead.localRequest(upgrade, host: "b.test", map: map).value("Connection") == "Upgrade")
+        let response = HTTPHead(Data("HTTP/1.1 302 Found\r\nLocation: https://dashboard.hitpay-feat-a.test/home\r\nSet-Cookie: s=1; domain=.hitpay-feat-a.test\r\nContent-Type: text/html; charset=UTF-8".utf8))!
+        let shown = HTTPHead.publicResponse(response, map: map)
+        try check("Redirects and cookies point at the public hosts",
+                  response.status == 302 && shown.value("location") == "https://dashboard--hitpay-feat-a.example.dev/home"
+                  && shown.value("set-cookie") == "s=1; Domain=example.dev" && shown.hasRewritableBody)
+        try check("Chunked bodies decode once complete",
+                  HTTPHead.dechunk(Data("4\r\nWiki\r\n5;x=1\r\npedia\r\n0\r\n\r\n".utf8)) == Data("Wikipedia".utf8)
+                  && HTTPHead.dechunk(Data("4\r\nWi".utf8)) == nil)
+        try check("A message head ends at the empty line", HTTPHead.end(in: Data("GET / HTTP/1.1\r\nHost: a\r\n\r\nbody".utf8)) == 27)
+
+        let tunnels = try Cloudflared.parseTunnels(Data("""
+        2026-11-29T00:00:00Z INF Using cert
+        [{"id":"t1","name":"zeta","created_at":"x","connections":[{"client_id":"c1","colo_name":"sin01"},{"client_id":"c1","colo_name":"sin02"}]},
+         {"id":"t2","name":"alpha","created_at":"x","connections":[]}]
+        """.utf8))
+        try check("Tunnels parse after a log line, sorted by name, counting machines",
+                  tunnels.map(\.name) == ["alpha", "zeta"] && tunnels[1].connectors == 1 && tunnels[0].connectors == 0)
+        let config = """
+        tunnel: t1
+        credentials-file: /x/t1.json
+        ingress:
+          - hostname: runtime.example.dev
+            service: http://127.0.0.1:9000
+          - hostname: "*.example.dev"
+            service: http://127.0.0.1:3100
+            originRequest:
+              noTLSVerify: true
+          - service: http_status:404
+        warp-routing:
+          enabled: false
+        """
+        let rules = TunnelConfig.userRules(config, tunnel: tunnels[1])
+        try check("The person's rules for the same tunnel are kept, without their catch-all",
+                  rules.map { $0.hostname ?? "" } == ["runtime.example.dev", "*.example.dev"]
+                  && rules[1].service == "http://127.0.0.1:3100" && rules[1].lines.count == 4
+                  && TunnelConfig.userRules(config, tunnel: tunnels[0]).isEmpty)
+        let made = TunnelConfig.make(tunnel: "t1", credentials: "/x/t1.json", domain: "example.dev", proxyPort: 4999, userRules: rules)
+        try check("Hiterminal's rule takes the place of the person's wildcard, which becomes the fallback",
+                  made.fallback == "http://127.0.0.1:3100"
+                  && made.yaml.contains("  - hostname: runtime.example.dev\n    service: http://127.0.0.1:9000\n  - hostname: \"*.example.dev\"\n    service: http://127.0.0.1:4999\n  - service: http_status:404")
+                  && !made.yaml.contains("3100") && made.yaml.contains("credentials-file: \"/x/t1.json\""))
+        let fresh = TunnelConfig.make(tunnel: "t2", credentials: "/x/t2.json", domain: "other.dev", proxyPort: 4999, userRules: [])
+        try check("A tunnel without rules of its own gets only Hiterminal's rule",
+                  fresh.fallback == nil && fresh.yaml.contains("  - hostname: \"*.other.dev\"\n    service: http://127.0.0.1:4999\n  - service: http_status:404"))
+        map.domain = ""
+        try check("Nothing routes without a domain", map.route("hitpay-feat-a.") == nil && map.toPublic("hitpay-feat-a.test") == "hitpay-feat-a.test")
+    }
+
     static func markdownChecks() throws {
         let html = MarkdownHTML.body("""
         # Title *one*
@@ -491,6 +577,7 @@ import Darwin
         try updateChecks(temp: temp)
         try taskChecks(temp: temp)
         try markdownChecks()
+        try tunnelChecks()
         print("\(checks) core checks passed")
     }
 }

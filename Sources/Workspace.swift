@@ -13,6 +13,7 @@ struct Preferences: Codable {
     var claudeTabs: [SavedClaudeTab]? // Claude tabs to resume when the worktree opens again.
     var environment: EnvironmentRecord? // What Hiterminal set up for this worktree, for teardown.
     var taskOwner: String? // The worktree whose Claude Code session made this one for its task, in another repository.
+    var tunnel: Bool? // Whether the worktree's sites are shared through the Cloudflare tunnel.
 }
 
 final class Worktree {
@@ -24,6 +25,8 @@ final class Worktree {
     var supervisor: ProcessSupervisor?
     var lastActive = Date()
     var activity = ClaudeActivity()
+    /// The worktree's Yerd sites, as the tunnel would share them.
+    var tunnelSites: [TunnelSite] = []
     init(_ repo: GitRepository, _ prefs: Preferences) { self.repo = repo; self.prefs = prefs }
 }
 
@@ -32,7 +35,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
     var states: [String: Worktree] = [:]
-    private var saved: [Preferences] = []
+    private(set) var saved: [Preferences] = []
     var current: Worktree?
     private var watcher: ChangeWatch?
     private let gitQueue = DispatchQueue(label: "Hiterminal.git", qos: .userInitiated)
@@ -51,7 +54,8 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var updateButton: NSButton?
     private let branchLabel = label("", size: 12, color: .secondaryLabelColor, mono: true)
     private let body = NSView(), stage = NSView(), inspector = NSView()
-    private let diff = DiffPane(), files = FileBrowser(), sites = SitesPanel()
+    private let diff = DiffPane(), files = FileBrowser()
+    let sites = SitesPanel()
     private let environmentQueue = DispatchQueue(label: "Hiterminal.environment", qos: .userInitiated)
     private var sitesRequest = 0
     private let panelTabs = NSSegmentedControl(labels: ["CLI", "Diff", "Files", "Sites"],
@@ -65,7 +69,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     /// A separate window shows one worktree, moved out of the main window, without Projects. The main window keeps the
     /// project list and every setting; a separate window hands its worktree's preferences to it.
     let separate: Bool
-    private weak var mainWindow: Workspace?
+    private(set) weak var mainWindow: Workspace?
     /// The main window's separate windows, by worktree path. A worktree lives in one window at a time.
     private(set) var separateWindows: [String: Workspace] = [:]
     /// Called with each new separate window, so the app can point its menu commands at it.
@@ -137,12 +141,14 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         sites.setUp = { [weak self] in self?.setUpEnvironment() }
         sites.remove = { [weak self] in self?.confirmRemoveEnvironment() }
         sites.processAction = { [weak self] name, action in self?.processAction(name, action) }
+        sites.tunnelAction = { [weak self] action in self?.tunnelAction(action) }
         diff.refresh = { [weak self] in self?.scheduleRefresh(immediate: true) }
         files.select = { [weak self] path in self?.openFile(path) }
         files.dirty = { [weak self] path in self?.current?.drafts[path]?.dirty == true }
         saved = Self.savedProjects()
         guard !separate else { redraw(); return }
         removeOrphanedEnvironments()
+        setUpTunnel()
         refreshSidebar(); redraw()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.trackActivity() }
         RunLoop.main.add(timer, forMode: .common)
@@ -598,6 +604,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         }
         updateDockBadge()
         persist()
+        if removed.tunnel == true { syncTunnelSites() }
         if removed.path == current?.repo.root.path { leaveCurrent(near: row) } else { refreshSidebar() }
     }
 
@@ -807,8 +814,11 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             let upstreams = Set(model.snapshot?.sites.compactMap(\.upstream) ?? [])
             model.health = Self.probe(Array(upstreams))
             DispatchQueue.main.async {
-                guard let self, token == self.sitesRequest, self.current === state else { return }
+                guard let self else { return }
+                if let snapshot = model.snapshot { self.applyTunnelSites(snapshot) }
+                guard token == self.sitesRequest, self.current === state else { return }
                 self.sites.update(model)
+                self.updateTunnelPanel()
             }
         }
     }
@@ -938,6 +948,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         for state in states.values { if let deck = state.deck { state.prefs.claudeTabs = deck.savedClaudeTabs() } }
         persist()
         states.values.forEach { $0.supervisor?.stopAll(); $0.deck?.stop() }
+        if !separate { TunnelController.shared.shutdown() }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if separate { return true }

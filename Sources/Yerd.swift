@@ -26,6 +26,7 @@ struct YerdProxy: Codable, Equatable {
     let name: String
     let target: String
     let secure: Bool?
+    var domains: [String]? = nil
 }
 
 /// What Hiterminal shows for one Yerd site.
