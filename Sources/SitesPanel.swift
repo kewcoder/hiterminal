@@ -35,6 +35,9 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         var lastError: String?
         var hasSites = false
         var connected = false
+        var apex = false
+        /// Another connected worktree is already at the apex.
+        var apexTaken = false
         var urls: [String] = []
     }
 
@@ -61,7 +64,7 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     private let tunnelPopup = NSPopUpButton()
     private let domainField = NSTextField()
     private var installButton: NSButton!, loginButton: NSButton!, startButton: NSButton!, logButton: NSButton!
-    private var connectButton: NSButton!, openTunnelButton: NSButton!, copyTunnelButton: NSButton!
+    private var connectButton: NSButton!, openTunnelButton: NSButton!, copyTunnelButton: NSButton!, apexButton: NSButton!
     private var tunnelControls: NSView!, shareControls: NSView!
     private(set) var model = Model()
     private let title = label("Sites", size: 15, weight: .semibold)
@@ -133,6 +136,8 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         openTunnelButton.identifier = .init("open")
         copyTunnelButton = button("", "doc.on.doc", target: self, action: #selector(tunnelButton(_:)))
         copyTunnelButton.identifier = .init("copy"); copyTunnelButton.toolTip = "Copy public URLs"
+        apexButton = NSButton(checkboxWithTitle: "At the domain itself", target: self, action: #selector(apexChanged))
+        apexButton.toolTip = "Serve this worktree's first site at the tunnel domain: api.example.com instead of api--site.example.com. For apps that build hosts from a base domain."
         let reload = button("", "arrow.clockwise", target: self, action: #selector(tunnelButton(_:)))
         reload.identifier = .init("refresh"); reload.toolTip = "Read tunnels from Cloudflare"
         tunnelPopup.target = self; tunnelPopup.action = #selector(chooseTunnel)
@@ -149,7 +154,7 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             text.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         }
         tunnelControls = stack([tunnelPopup, domainField, startButton, logButton, spacer()], gap: 6)
-        shareControls = stack([connectButton, openTunnelButton, copyTunnelButton, spacer()], gap: 6)
+        shareControls = stack([connectButton, openTunnelButton, copyTunnelButton, apexButton, spacer()], gap: 6)
         return padded(vertical([
             stack([label("Cloudflare Tunnel", size: 13, weight: .semibold), spacer(), installButton, loginButton, reload], gap: 6),
             tunnelControls, tunnelState, shareControls, tunnelShare
@@ -216,6 +221,9 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         connectButton.isEnabled = model.connected || (model.hasSites && model.selected != nil)
         openTunnelButton.isHidden = !model.connected || !model.running
         copyTunnelButton.isHidden = !model.connected || model.urls.isEmpty
+        apexButton.title = model.domain.isEmpty ? "At the domain itself" : "At \(model.domain)"
+        apexButton.state = model.apex ? .on : .off
+        apexButton.isEnabled = model.hasSites && (model.apex || !model.apexTaken)
         if !model.hasSites {
             tunnelShare.stringValue = "This worktree has no Yerd sites to share. Set up its environment first."
         } else if model.connected {
@@ -233,6 +241,8 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         guard let value = tunnelPopup.selectedItem?.representedObject as? String else { return }
         tunnelAction?(value == "create" ? "create" : "select:" + value)
     }
+
+    @objc private func apexChanged() { tunnelAction?(apexButton.state == .on ? "apex:on" : "apex:off") }
 
     @objc private func domainChanged() { tunnelAction?("domain:" + domainField.stringValue) }
 

@@ -164,7 +164,8 @@ final class TunnelController {
             case .failure(let error): completion(error)
             case .success(let port):
                 let made = TunnelConfig.make(tunnel: tunnel.id, credentials: credentials.path, domain: domain, proxyPort: port,
-                                             userRules: TunnelConfig.userRules(Self.userConfig(), tunnel: tunnel))
+                                             userRules: TunnelConfig.userRules(Self.userConfig(), tunnel: tunnel),
+                                             apex: self.sites.contains(where: \.apex))
                 self.fallback = made.fallback.flatMap(URL.init(string:))
                 let file = Self.folder.appendingPathComponent(tunnel.id + ".yml")
                 self.queue.async {

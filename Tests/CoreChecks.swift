@@ -412,6 +412,40 @@ import Darwin
         let fresh = TunnelConfig.make(tunnel: "t2", credentials: "/x/t2.json", domain: "other.dev", proxyPort: 4999, userRules: [])
         try check("A tunnel without rules of its own gets only Hiterminal's rule",
                   fresh.fallback == nil && fresh.yaml.contains("  - hostname: \"*.other.dev\"\n    service: http://127.0.0.1:4999\n  - service: http_status:404"))
+        let apexed = TunnelConfig.make(tunnel: "t2", credentials: "/x/t2.json", domain: "other.dev", proxyPort: 4999, userRules: [], apex: true)
+        try check("At the apex, the domain itself goes to the proxy too",
+                  apexed.yaml.contains("  - hostname: other.dev\n    service: http://127.0.0.1:4999\n  - hostname: \"*.other.dev\""))
+
+        var apex = TunnelMap(domain: "example.dev", tld: "test", sites: [
+            TunnelSite(domains: ["hitpay-feat-a.test", "*.hitpay-feat-a.test"], secure: true, apex: true),
+            TunnelSite(domains: ["studio-feat-a.test", "*.studio-feat-a.test"], secure: false)
+        ])
+        try check("The apex site's subdomains sit directly under the tunnel domain",
+                  apex.apex == "hitpay-feat-a.test"
+                  && apex.publicHost(for: "hitpay-feat-a.test") == "example.dev"
+                  && apex.publicHost(for: "api.hitpay-feat-a.test") == "api.example.dev"
+                  && apex.publicHost(for: "x.y.hitpay-feat-a.test") == "x--y--hitpay-feat-a.example.dev"
+                  && apex.publicHost(for: "app--edit.studio-feat-a.test") == nil
+                  && apex.publicHost(for: "studio-feat-a.test") == "studio-feat-a.example.dev")
+        try check("Apex hosts route to the apex site, and other sites keep their own names",
+                  apex.route("api.example.dev").map { "\($0.host) \($0.secure)" } == "api.hitpay-feat-a.test true"
+                  && apex.route("example.dev")?.host == "hitpay-feat-a.test"
+                  && apex.route("studio-feat-a.example.dev").map { "\($0.host) \($0.secure)" } == "studio-feat-a.test false"
+                  && apex.route("x--studio-feat-a.example.dev")?.host == "x.studio-feat-a.test"
+                  && apex.route("dashboard--hitpay-feat-a.example.dev")?.host == "dashboard.hitpay-feat-a.test"
+                  && apex.route("a.b.example.dev") == nil)
+        try check("A base domain baked into JavaScript becomes the tunnel domain",
+                  apex.toPublic(#"{VITE_APP_DOMAIN:"hitpay-feat-a.test",u:"https://api.hitpay-feat-a.test/v1"}"#)
+                  == #"{VITE_APP_DOMAIN:"example.dev",u:"https://api.example.dev/v1"}"#)
+        try check("Origin at the apex goes back to the local hosts",
+                  apex.toLocal("https://dashboard.example.dev/a") == "https://dashboard.hitpay-feat-a.test/a"
+                  && apex.toLocal("https://example.dev") == "https://hitpay-feat-a.test")
+        try check("Apex public URLs use the domain itself",
+                  apex.publicURLs(for: [apex.sites[0]]) == ["https://example.dev", "https://*.example.dev"])
+        apex.sites[0].apex = false
+        try check("Without an apex site nothing changes",
+                  apex.apex == nil && apex.route("api.example.dev") == nil && apex.publicHost(for: "api.hitpay-feat-a.test") == "api--hitpay-feat-a.example.dev")
+
         map.domain = ""
         try check("Nothing routes without a domain", map.route("hitpay-feat-a.") == nil && map.toPublic("hitpay-feat-a.test") == "hitpay-feat-a.test")
     }

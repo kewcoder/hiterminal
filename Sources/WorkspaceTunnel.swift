@@ -27,11 +27,11 @@ extension Workspace {
 
     // MARK: Sites the tunnel shares
 
-    static func tunnelSites(root: String, record: EnvironmentRecord?, snapshot: YerdSnapshot) -> [TunnelSite] {
+    static func tunnelSites(root: String, record: EnvironmentRecord?, snapshot: YerdSnapshot, apex: Bool = false) -> [TunnelSite] {
         let sites = snapshot.sites.filter { info in
             record?.sites.contains(info.site.name) == true || info.site.documentRoot == root
                 || info.site.documentRoot.hasPrefix(root + "/")
-        }.map { TunnelSite(domains: $0.domains, secure: $0.site.secure) }
+        }.enumerated().map { TunnelSite(domains: $1.domains, secure: $1.site.secure, apex: apex && $0 == 0) }
         let proxies = snapshot.proxies.filter { record?.proxies.contains($0.name) == true }.map {
             TunnelSite(domains: $0.domains ?? [$0.name + "." + snapshot.tld], secure: $0.secure ?? false)
         }
@@ -49,12 +49,13 @@ extension Workspace {
     func syncTunnelSites() {
         guard let snapshot = tunnel.snapshot else { return }
         for state in everyState {
-            state.tunnelSites = Self.tunnelSites(root: state.repo.root.path, record: state.prefs.environment, snapshot: snapshot)
+            state.tunnelSites = Self.tunnelSites(root: state.repo.root.path, record: state.prefs.environment, snapshot: snapshot,
+                                                 apex: state.prefs.tunnelApex == true)
         }
         var entries = Dictionary(home.saved.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         for state in everyState { entries[state.repo.root.path] = state.prefs }
         tunnel.update(sites: entries.values.filter { $0.tunnel == true }.sorted { $0.path < $1.path }.flatMap {
-            Self.tunnelSites(root: $0.path, record: $0.environment, snapshot: snapshot)
+            Self.tunnelSites(root: $0.path, record: $0.environment, snapshot: snapshot, apex: $0.tunnelApex == true)
         })
     }
 
@@ -92,8 +93,13 @@ extension Workspace {
         if let state = current {
             model.hasSites = !state.tunnelSites.isEmpty
             model.connected = state.prefs.tunnel == true
+            model.apex = state.prefs.tunnelApex == true
+            // Only one worktree can be at the apex: the first connected one, by path.
+            model.apexTaken = !model.apex && everyState.contains { $0 !== state && $0.prefs.tunnel == true && $0.prefs.tunnelApex == true }
             var map = tunnel.map
             if map.domain.isEmpty { map.domain = model.domain }
+            // Before it connects, show the worktree's addresses as they will be.
+            if !model.connected { map.sites = state.tunnelSites + map.sites }
             model.urls = map.publicURLs(for: state.tunnelSites)
         }
         sites.updateTunnel(model)
@@ -112,6 +118,8 @@ extension Workspace {
         case "log": showTunnelLog()
         case "connect": setTunnelConnection(true)
         case "disconnect": setTunnelConnection(false)
+        case "apex:on": setTunnelApex(true)
+        case "apex:off": setTunnelApex(false)
         case "open":
             if let url = tunnelURLs().first.flatMap(URL.init(string:)) { NSWorkspace.shared.open(url) }
         case "copy":
@@ -185,6 +193,15 @@ extension Workspace {
         syncTunnelSites()
         if on && !tunnel.running && tunnel.selected != nil { startTunnel() }
         updateTunnelPanel()
+    }
+
+    /// Serves the worktree's first site at the tunnel domain itself. The tunnel restarts, since the domain gets a rule of its own.
+    private func setTunnelApex(_ on: Bool) {
+        guard let state = current else { return }
+        state.prefs.tunnelApex = on ? true : nil
+        persist()
+        syncTunnelSites()
+        if tunnel.running { restartTunnel() } else { updateTunnelPanel() }
     }
 
     private func tunnelFailed(_ error: Error) {

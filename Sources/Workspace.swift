@@ -14,6 +14,7 @@ struct Preferences: Codable {
     var environment: EnvironmentRecord? // What Hiterminal set up for this worktree, for teardown.
     var taskOwner: String? // The worktree whose Claude Code session made this one for its task, in another repository.
     var tunnel: Bool? // Whether the worktree's sites are shared through the Cloudflare tunnel.
+    var tunnelApex: Bool? // Whether its first Yerd site is served at the tunnel domain itself.
 }
 
 final class Worktree {
