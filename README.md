@@ -53,6 +53,8 @@ A branch belongs to a folder, so two agents on one folder share one branch: a `g
 
 Hiterminal creates a branch named after the task (`fix-refund-rounding`) from the project's current branch, and a worktree for it in `<repository>-worktrees/fix-refund-rounding` next to the main checkout. If the branch already exists, the worktree checks it out instead. The workspace opens in the Projects sidebar with a Claude Code tab, and when the main checkout has `.yerd.toml` files and Yerd is installed, it gets its own environment straight away (see [Give each worktree its own environment](#give-each-worktree-its-own-environment)).
 
+Claude Code can do the same with the `create_workspace` tool, for example when you ask it to start a separate task in `store-front` from `origin/main`. The new workspace joins Projects with its own Claude Code tab without switching the window, unless you ask Claude Code to open it.
+
 ### Change other repositories in the same task
 
 A task often needs changes in more than one repository: the frontend in one, an endpoint in the backend in another. One Claude Code session does the whole task, but it never edits another repository's main checkout, which another task may be using. With [Hiterminal's MCP tools](#use-hiterminal-tools-from-claude-code) registered, Claude Code calls `create_task_worktree` with the repository's name, and Hiterminal:
@@ -179,8 +181,9 @@ For a build you launch from the source tree, substitute the absolute path to tha
 | `restart_process` | Restarts one of the worktree's processes by name. |
 | `list_projects` | Lists the repositories in Projects, and the task's worktree in each one that has it. |
 | `create_task_worktree` | Creates or reuses the task's worktree in another repository (see [Change other repositories in the same task](#change-other-repositories-in-the-same-task)) and returns its path. |
+| `create_workspace` | Starts a separate task like **New Workspace…**: a branch and worktree named after `name`, in this repository or `repo`, from the main checkout's current branch or `base`. It joins Projects with its own Claude Code tab and environment; `open: true` also switches the window to it. |
 
-Every tool except `list_projects` and `create_task_worktree` also takes an optional `repo`, the name or path of a repository in Projects, to act on the task's worktree there instead: for example, start the backend's tests in a visible terminal in `backend-worktrees/fix-refund-rounding`.
+Every tool except `list_projects`, `create_task_worktree` and `create_workspace` also takes an optional `repo`, the name or path of a repository in Projects, to act on the task's worktree there instead: for example, start the backend's tests in a visible terminal in `backend-worktrees/fix-refund-rounding`.
 
 Commands run under your local account using the app's normal shell. Claude Code manages tool approval. The MCP server uses stdio and a local, same-user macOS socket. Closing Claude Code leaves command terminals running in Hiterminal. Close the tab or use Ctrl+C in the pane to stop a running command.
 

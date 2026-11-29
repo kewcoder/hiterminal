@@ -21,6 +21,9 @@ struct TerminalRequest: Codable {
     var name: String?
     /// Acts on this task's worktree in the named repository instead of the caller's folder.
     var repo: String?
+    /// create_workspace: the branch or commit to start from, and whether to switch the window to it.
+    var base: String?
+    var open: Bool?
 }
 
 /// A repository in Projects, and this task's worktree in it, as Claude Code sees it through MCP.
@@ -88,7 +91,17 @@ enum TerminalMCP {
         tool("create_task_worktree", "Before changing another repository, give this task its own worktree there: <repo>-worktrees/<task> on a branch named after this task, from the repository's default branch. Edit files in the returned worktree, never in the repository's main checkout or another task's worktree. Reuses the worktree when this task already has one.",
              properties: ["repo": ["type": "string", "minLength": 1, "maxLength": 1024,
                                    "description": "The repository's name or path from list_projects."]],
-             required: ["repo"])
+             required: ["repo"]),
+        tool("create_workspace", "Start a separate task in a new Hiterminal workspace, like New Workspace… in the app: a branch and worktree named after the task in <repo>-worktrees/<name>, listed in Projects with its own Claude Code tab and, when the repository has .yerd.toml files, its own environment. Use it when asked to start new work alongside this task. For changes this task needs in another repository, use create_task_worktree instead.",
+             properties: ["name": ["type": "string", "minLength": 1, "maxLength": 100,
+                                   "description": "The task, such as Fix refund rounding. The branch and folder are named after it."],
+                          "repo": ["type": "string", "minLength": 1, "maxLength": 1024,
+                                   "description": "The repository's name or path from list_projects. Omit for this worktree's repository."],
+                          "base": ["type": "string", "minLength": 1, "maxLength": 255,
+                                   "description": "The branch or commit to start from, such as origin/main. Omit for the main checkout's current branch."],
+                          "open": ["type": "boolean", "default": false,
+                                   "description": "Switch Hiterminal's window to the new workspace."]],
+             required: ["name"])
     ]
 
     private static func tool(_ name: String, _ description: String, properties: [String: Any] = [:],
@@ -123,7 +136,7 @@ enum TerminalMCP {
             result = ["protocolVersion": versions.contains(requested) ? requested : versions[0],
                       "serverInfo": ["name": "hiterminal", "version": "0.1.0"],
                       "capabilities": ["tools": [String: Any]()],
-                      "instructions": "Use run_in_terminal for dev servers, watch tasks, and commands requested in a visible terminal. Use environment_status to find this worktree's URLs and processes, and read_process_log when a page or job fails. When the task needs changes in another repository, call create_task_worktree first and edit only the worktree it returns; pass repo to the other tools to act there."]
+                      "instructions": "Use run_in_terminal for dev servers, watch tasks, and commands requested in a visible terminal. Use environment_status to find this worktree's URLs and processes, and read_process_log when a page or job fails. When the task needs changes in another repository, call create_task_worktree first and edit only the worktree it returns; pass repo to the other tools to act there. To start a separate task in its own workspace and Claude Code tab, call create_workspace."]
         case "ping":
             result = [:]
         case "tools/list":
@@ -166,6 +179,23 @@ enum TerminalMCP {
                 break
             case "create_task_worktree":
                 guard request.repo != nil else { throw WorkspaceError("Provide the repository's name or path from list_projects.") }
+            case "create_workspace":
+                guard let task = (args["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !task.isEmpty,
+                      task.count <= 100, !task.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                      task.unicodeScalars.contains(where: { $0.isASCII && CharacterSet.alphanumerics.contains($0) }) else {
+                    throw WorkspaceError("Provide the task name, up to 100 characters with letters or digits.")
+                }
+                request.name = task
+                if let base = args["base"] {
+                    guard let text = base as? String, !text.isEmpty, text.count <= 255 else {
+                        throw WorkspaceError("base must be a branch or commit name.")
+                    }
+                    request.base = text
+                }
+                if let open = args["open"] {
+                    guard let flag = open as? Bool else { throw WorkspaceError("open must be true or false.") }
+                    request.open = flag
+                }
             case "read_process_log", "restart_process":
                 guard let process = args["name"] as? String, !process.isEmpty, process.count <= 80 else {
                     throw WorkspaceError("Provide the process name from environment_status.")
@@ -180,7 +210,7 @@ enum TerminalMCP {
                 throw WorkspaceError("Unknown tool: " + name)
             }
             // Creating a worktree checks out the repository, which can take a while in a large one.
-            let response = try TerminalIPC.request(request, timeout: name == "create_task_worktree" ? 180 : 8)
+            let response = try TerminalIPC.request(request, timeout: ["create_task_worktree", "create_workspace"].contains(name) ? 180 : 8)
             if let error = response.error { throw WorkspaceError(error) }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]

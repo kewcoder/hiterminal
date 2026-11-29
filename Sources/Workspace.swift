@@ -1049,6 +1049,46 @@ extension Workspace {
         return nil
     }
 
+    /// New Workspace for Claude Code: a branch and worktree for a separate task in a repository in Projects, listed
+    /// there with its own Claude Code tab and environment. The window switches to it only when `open` is set.
+    func createWorkspace(_ name: String, repo: String?, base: String?, open: Bool, for caller: URL,
+                         completion: @escaping (Result<RepositoryRecord, Error>) -> Void) {
+        let main: URL
+        do {
+            let path = try repo.map { try TaskWorktree.repository(named: $0, among: repositories) }
+                ?? ProjectTree.mainCheckout(of: taskRoot(of: caller.path))
+            main = URL(fileURLWithPath: path, isDirectory: true)
+            let folder = NewWorkspace.folder(for: main, name: name)
+            if let reason = conflict(at: folder.path, root: taskRoot(of: caller.path)) { throw WorkspaceError(reason) }
+        } catch {
+            completion(.failure(error)); return
+        }
+        environmentQueue.async { [weak self] in
+            let result = Result { () -> (made: (folder: URL, newBranch: Bool, base: String), plan: Bool) in
+                let made = try NewWorkspace.make(from: main, name: name, base: base)
+                let plan = try? WorktreePlan.make(main: main, worktree: made.folder.lastPathComponent).available(in: made.folder)
+                return (made, plan?.isEmpty == false && YerdClient() != nil)
+            }
+            DispatchQueue.main.async {
+                guard let self else { completion(.failure(WorkspaceError("Hiterminal is closing."))); return }
+                completion(Result {
+                    let (made, plan) = try result.get()
+                    let target = self.mainWindow ?? self
+                    let state = target.prepare(try GitRepository(folder: made.folder), startWithClaude: true)
+                    target.persist(); target.refreshSidebar()
+                    if open { target.open(made.folder); target.present(restore: false) }
+                    if plan && state.prefs.environment == nil { target.setUpEnvironment(state, quietly: true) }
+                    var record = RepositoryRecord(name: main.lastPathComponent, path: main.path, worktree: made.folder.path,
+                                                  branch: made.folder.lastPathComponent, role: "a new workspace with its own Claude Code tab",
+                                                  created: made.newBranch, basedOn: made.base)
+                    record.access = "This session cannot edit it. Its own Claude Code tab works there; open it in Hiterminal's Projects."
+                        + (plan ? " Hiterminal is setting up its environment; Sites shows its URLs." : "")
+                    return record
+                })
+            }
+        }
+    }
+
     /// Makes or reuses the task's worktree in another repository, without switching the window to it: it appears
     /// under its project in Projects, gets an environment when the main checkout has one, and the task's Claude Code
     /// session may read and edit it.

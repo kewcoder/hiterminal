@@ -235,6 +235,17 @@ import Darwin
         _ = try GitRepository.call(repo.root, ["worktree", "remove", created.path])
         try check("An existing branch is checked out instead of created again",
                   try GitRepository(folder: NewWorkspace.create(from: repo.root, name: "Fix refund rounding")).branch() == "fix-refund-rounding")
+        let head = try GitRepository.call(repo.root, ["rev-parse", "HEAD"]).line
+        let based = try NewWorkspace.make(from: repo.root, name: "From a commit", base: head)
+        try check("A new workspace can start from a given commit, without tracking it",
+                  based.newBranch && based.base == head && based.folder.lastPathComponent == "from-a-commit"
+                  && (try? GitRepository.call(based.folder, ["rev-parse", "--abbrev-ref", "@{upstream}"])) == nil)
+        var refusedNames = 0
+        for (name, base) in [("Bad base", "no-such-branch"), ("Option base", "--orphan"), ("!!!", nil)] {
+            do { _ = try NewWorkspace.make(from: repo.root, name: name, base: base) } catch { refusedNames += 1 }
+        }
+        try check("Unknown or option-like bases and names without letters are refused", refusedNames == 3
+                  && !FileManager.default.fileExists(atPath: NewWorkspace.folder(for: repo.root, name: "Bad base").path))
         let saved = try JSONDecoder().decode(EnvironmentRecord.self, from: JSONEncoder().encode(record))
         try check("Environment records round-trip through JSON", saved == record)
     }

@@ -471,8 +471,17 @@ enum NewWorkspace {
             .appendingPathComponent(WorktreePlan.slug(name), isDirectory: true)
     }
 
-    /// Branches from the worktree at `root`, or checks out the branch when it already exists.
-    static func create(from root: URL, name: String) throws -> URL {
+    /// Branches from the worktree at `root` (or from `base`, a branch or commit), or checks out the branch when it
+    /// already exists.
+    static func create(from root: URL, name: String, base: String? = nil) throws -> URL {
+        try make(from: root, name: name, base: base).folder
+    }
+
+    /// Like `create`, and tells whether the branch was new and what it started from.
+    static func make(from root: URL, name: String, base: String? = nil) throws -> (folder: URL, newBranch: Bool, base: String) {
+        guard name.unicodeScalars.contains(where: { $0.isASCII && CharacterSet.alphanumerics.contains($0) }) else {
+            throw WorkspaceError("Name the task with letters or digits.")
+        }
         let repo = try GitRepository(folder: root)
         let main = WorktreePlan.mainCheckout(of: repo.root)
         let folder = folder(for: main, name: name)
@@ -480,11 +489,21 @@ enum NewWorkspace {
         guard !FileManager.default.fileExists(atPath: folder.path) else {
             throw WorkspaceError("\(folder.path) already exists. Choose another name.")
         }
+        let start = base?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !start.isEmpty {
+            guard !start.hasPrefix("-"), !start.contains(where: { $0.isWhitespace || $0.isNewline }),
+                  (try? GitRepository.call(repo.root, ["rev-parse", "--verify", "--quiet", start + "^{commit}"])) != nil else {
+                throw WorkspaceError("\(start) is not a branch or commit in \(main.lastPathComponent).")
+            }
+        }
         try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         let exists = (try? GitRepository.call(repo.root, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch])) != nil
         _ = try GitRepository.call(repo.root, exists ? ["worktree", "add", folder.path, branch]
-                                                     : ["worktree", "add", "-b", branch, folder.path, "HEAD"])
-        return try GitRepository(folder: folder).root
+                                                     // A remote branch as the start would otherwise become the upstream, so a
+                                                     // plain push would go to origin/main.
+                                                     : ["worktree", "add", "--no-track", "-b", branch, folder.path, start.isEmpty ? "HEAD" : start])
+        let from = exists ? branch : start.isEmpty ? repo.branch() : start
+        return (try GitRepository(folder: folder).root, !exists, from)
     }
 }
 

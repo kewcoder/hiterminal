@@ -35,6 +35,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .failure(let error): reply(TerminalResponse(error: error.localizedDescription))
                 }
             }
+        case "create_workspace":
+            workspace.createWorkspace(request.name ?? "", repo: request.repo, base: request.base, open: request.open ?? false,
+                                      for: caller.root) { result in
+                switch result {
+                case .success(let record): reply(TerminalResponse(repositories: [record]))
+                case .failure(let error): reply(TerminalResponse(error: error.localizedDescription))
+                }
+            }
         default:
             reply(handleTerminalRequest(request, repo: caller))
         }
