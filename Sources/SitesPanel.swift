@@ -1,7 +1,7 @@
 import AppKit
 
 /// The Sites view: every Yerd site with its URL and status, and the current worktree's environment.
-final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
     struct Model {
         var snapshot: YerdSnapshot?
         var error: String?
@@ -14,6 +14,8 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var projectRoot: String?
         var health: [String: Bool] = [:]
         var processes: [ProcessRow] = []
+        /// Linked sites whose folder no longer exists.
+        var missing: Set<String> = []
     }
 
     /// The Cloudflare tunnel section.
@@ -49,6 +51,9 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     var setUp: (() -> Void)?
     var remove: (() -> Void)?
     var processAction: ((String, String) -> Void)?
+    /// Unlinks Yerd sites or removes whole-host proxies, after asking.
+    var removeSites: (([YerdSiteInfo]) -> Void)?
+    private var cleanUpButton: NSButton!
     var tunnelAction: ((String) -> Void)?
     private(set) var tunnelModel = TunnelModel()
     private let tunnelState = label("", size: 12, color: .secondaryLabelColor)
@@ -76,7 +81,9 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         setUpButton = button("Set Up Environment", "wand.and.stars", target: self, action: #selector(setUpClicked))
         removeButton = button("Remove Environment", "trash", target: self, action: #selector(removeClicked))
         openButton = button("Open", "safari", target: self, action: #selector(openEnvironment))
-        let header = padded(stack([title, yerdState, spacer(), reload], gap: 8), x: 14, y: 10)
+        cleanUpButton = button("Remove Missing", "trash.slash", target: self, action: #selector(removeMissing))
+        cleanUpButton.toolTip = "Unlink the Yerd sites whose folders no longer exist"
+        let header = padded(stack([title, yerdState, spacer(), cleanUpButton, reload], gap: 8), x: 14, y: 10)
         let environment = padded(vertical([
             label("This worktree", size: 13, weight: .semibold),
             environmentState,
@@ -89,6 +96,8 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Open in Browser", action: #selector(openRow), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Copy URL", action: #selector(copyRow), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Remove Site…", action: #selector(removeRow), keyEquivalent: "").target = self
         table.menu = menu
         table.setAccessibilityLabel("Yerd sites")
         configure(processTable, columns: [("name", "Process", 150), ("state", "State", 120), ("port", "Port", 70), ("url", "URL", 230)])
@@ -255,7 +264,11 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             if let project, info.site.documentRoot.hasPrefix(project) { return 2 }
             return 3
         }
-        rows = (model.snapshot?.sites ?? []).sorted { (rank($0), $0.site.name) < (rank($1), $1.site.name) }
+        rows = Self.rows(model.snapshot).sorted { (rank($0), $0.site.name) < (rank($1), $1.site.name) }
+        let missing = rows.filter { model.missing.contains($0.site.name) }.count
+        cleanUpButton.isHidden = missing == 0
+        cleanUpButton.title = "Remove \(missing) Missing"
+
         table.reloadData()
         processTable.reloadData()
         processHeading.isHidden = model.processes.isEmpty
@@ -275,6 +288,18 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         setUpButton.title = model.record == nil ? "Set Up Environment" : "Set Up Again"
         removeButton.isHidden = model.record == nil
         openButton.isHidden = model.record == nil
+    }
+
+    /// Every Yerd site, then every whole-host proxy, which Yerd lists apart.
+    static func rows(_ snapshot: YerdSnapshot?) -> [YerdSiteInfo] {
+        guard let snapshot else { return [] }
+        let proxies = snapshot.proxies.map { proxy -> YerdSiteInfo in
+            let domains = proxy.domains ?? [proxy.name + "." + snapshot.tld]
+            return YerdSiteInfo(site: YerdSite(name: proxy.name, documentRoot: "", php: nil, secure: proxy.secure ?? false, kind: "proxy"),
+                                primary: domains.first { !$0.hasPrefix("*.") } ?? proxy.name + "." + snapshot.tld,
+                                domains: domains, upstream: proxy.target)
+        }
+        return snapshot.sites + proxies
     }
 
     func updateProcesses(_ rows: [ProcessRow]) {
@@ -312,7 +337,9 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
                 text = info.upstream.map { "→ " + $0.replacingOccurrences(of: "http://", with: "") }
                     ?? (info.site.php.map { "PHP " + $0 } ?? "static"); color = .secondaryLabelColor
             default:
-                if let upstream = info.upstream {
+                if model.missing.contains(info.site.name) {
+                    text = "folder missing"; color = .systemRed
+                } else if let upstream = info.upstream {
                     let up = model.health[upstream]
                     text = up == nil ? "checking" : up! ? "up" : "down"
                     color = up == nil ? .secondaryLabelColor : up! ? .systemGreen : .systemRed
@@ -339,6 +366,16 @@ final class SitesPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     @objc private func openEnvironment() {
         guard let record = model.record, let url = URL(string: "https://\(record.domain).\(model.snapshot?.tld ?? "test")") else { return }
         NSWorkspace.shared.open(url)
+    }
+    @objc private func removeRow() {
+        guard let site = clickedSite, Self.removable(site) else { return }
+        removeSites?([site])
+    }
+    @objc private func removeMissing() { removeSites?(rows.filter { model.missing.contains($0.site.name) }) }
+    static func removable(_ info: YerdSiteInfo) -> Bool { info.site.kind == "linked" || info.site.kind == "proxy" }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(removeRow) else { return true }
+        return clickedSite.map(Self.removable) ?? false
     }
     @objc private func reloadClicked() { refresh?() }
     @objc private func setUpClicked() { setUp?() }

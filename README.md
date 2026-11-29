@@ -112,7 +112,7 @@ Open a linked worktree, choose **Sites** in the toolbar (⌘3), and click **Set 
 
 What Hiterminal cannot work out from `.yerd.toml` stays yours to run in the worktree's shell: build steps (such as a frontend whose domain is compiled in), separate cache or queue prefixes, and apps that ignore `PORT`.
 
-**Sites** also lists every Yerd site with its URL, what it serves, and whether its upstream answers. **Remove Environment** unlinks the worktree's sites and proxies and stops its processes; the files in the worktree stay. When a worktree is deleted outside Hiterminal, its sites are unlinked the next time the app starts. The main checkout is never changed.
+**Sites** also lists every Yerd site and whole-host proxy with its URL, what it serves, and whether its upstream answers. A site whose folder no longer exists shows **folder missing**. Right-click a site and choose **Remove Site…** to unlink it from Yerd, or click **Remove N Missing** to unlink every site whose folder is gone. Folders, files and databases stay, and a worktree environment that had the site forgets it. **Remove Environment** unlinks the worktree's sites and proxies and stops its processes; the files in the worktree stay. When a worktree is deleted outside Hiterminal, its sites are unlinked the next time the app starts. The main checkout is never changed.
 
 The MCP server also offers `environment_status`, `read_process_log` and `restart_process`, so Claude Code can find its worktree's URLs and read a failing app's output itself.
 

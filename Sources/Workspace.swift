@@ -49,6 +49,14 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     private var mainLeading: NSLayoutConstraint?
     private var sidebarLeading: NSLayoutConstraint?
     private var sidebarWidth: NSLayoutConstraint?
+    /// The main window, which keeps Projects for every window.
+    var home: Workspace { mainWindow ?? self }
+    /// Every worktree in Projects, with the current preferences of the open ones.
+    var everyPreferences: [Preferences] {
+        var entries = Dictionary(home.saved.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        for window in home.allWindows { for state in window.states.values { entries[state.repo.root.path] = state.prefs } }
+        return Array(entries.values)
+    }
     private var sidebarHandle: ResizeHandle?
     private static let sidebarWidths: ClosedRange<CGFloat> = 150...420
     private static let defaultSidebarWidth: CGFloat = 190
@@ -154,6 +162,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         sites.refresh = { [weak self] in self?.refreshSites() }
         sites.setUp = { [weak self] in self?.setUpEnvironment() }
         sites.remove = { [weak self] in self?.confirmRemoveEnvironment() }
+        sites.removeSites = { [weak self] infos in self?.confirmRemoveSites(infos) }
         sites.processAction = { [weak self] name, action in self?.processAction(name, action) }
         sites.tunnelAction = { [weak self] action in self?.tunnelAction(action) }
         diff.refresh = { [weak self] in self?.scheduleRefresh(immediate: true) }
@@ -883,7 +892,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             if let client = YerdClient() {
                 do { model.snapshot = try client.snapshot() } catch { model.error = error.localizedDescription }
             } else { model.hasYerd = false }
-            let upstreams = Set(model.snapshot?.sites.compactMap(\.upstream) ?? [])
+            let upstreams = Set(SitesPanel.rows(model.snapshot).compactMap(\.upstream))
+            model.missing = Set((model.snapshot?.sites ?? []).filter {
+                $0.site.kind == "linked" && !FileManager.default.fileExists(atPath: $0.site.documentRoot)
+            }.map(\.site.name))
             model.health = Self.probe(Array(upstreams))
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -969,6 +981,74 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         alert.beginSheetModal(for: window) { [weak self] answer in
             if answer == .alertSecondButtonReturn { self?.removeEnvironment(state) }
         }
+    }
+
+    /// Sites rows: unlink Yerd sites and remove whole-host proxies, after asking. A worktree environment that had
+    /// them forgets them, so removing it later does not fail on them.
+    private func confirmRemoveSites(_ infos: [YerdSiteInfo]) {
+        let targets = infos.filter(SitesPanel.removable)
+        guard !targets.isEmpty else { return }
+        let names = targets.map(\.site.name)
+        let owners = home.everyPreferences.compactMap { prefs -> String? in
+            guard let record = prefs.environment, !Set(record.sites + record.proxies).isDisjoint(with: names),
+                  FileManager.default.fileExists(atPath: record.worktree) else { return nil }
+            return URL(fileURLWithPath: record.worktree).lastPathComponent
+        }
+        let alert = NSAlert()
+        alert.messageText = targets.count == 1 ? "Remove \(names[0]) from Yerd?" : "Remove \(targets.count) sites from Yerd?"
+        var text = (targets.count == 1 ? "" : names.joined(separator: ", ") + "\n\n")
+            + "Yerd stops serving \(targets.count == 1 ? "it" : "them"). Folders, files and databases stay."
+        if !owners.isEmpty {
+            text += " Part of the environment of \(Set(owners).sorted().joined(separator: ", ")); Set Up Again there brings it back."
+        }
+        alert.informativeText = text
+        alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Remove")
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            guard answer == .alertSecondButtonReturn else { return }
+            self?.removeSites(targets)
+        }
+    }
+
+    private func removeSites(_ targets: [YerdSiteInfo]) {
+        environmentQueue.async { [weak self] in
+            var removed: [String] = [], errors: [String] = []
+            if let client = YerdClient() {
+                for info in targets {
+                    do {
+                        if info.site.kind == "proxy" { try client.removeProxy(info.site.name) } else { try client.unlink(info.site.name) }
+                        removed.append(info.site.name)
+                    } catch { errors.append(error.localizedDescription) }
+                }
+            } else { errors.append("Yerd is not installed.") }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.forgetSites(Set(removed))
+                if !errors.isEmpty {
+                    let alert = NSAlert(); alert.messageText = "Some sites were not removed"
+                    alert.informativeText = errors.joined(separator: "\n"); alert.beginSheetModal(for: self.window)
+                }
+                self.refreshSites()
+            }
+        }
+    }
+
+    /// Drops removed sites and proxies from every worktree's environment record.
+    private func forgetSites(_ names: Set<String>) {
+        guard !names.isEmpty else { return }
+        let target = home
+        for window in target.allWindows {
+            for state in window.states.values {
+                guard var record = state.prefs.environment else { continue }
+                record.sites.removeAll(where: names.contains); record.proxies.removeAll(where: names.contains)
+                state.prefs.environment = record
+            }
+        }
+        for index in target.saved.indices {
+            guard var record = target.saved[index].environment else { continue }
+            record.sites.removeAll(where: names.contains); record.proxies.removeAll(where: names.contains)
+            target.saved[index].environment = record
+        }
+        target.allWindows.forEach { $0.persist() }
     }
 
     private func removeEnvironment(_ state: Worktree) {

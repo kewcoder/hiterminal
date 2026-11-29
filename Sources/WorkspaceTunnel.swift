@@ -3,7 +3,6 @@ import AppKit
 /// The Cloudflare tunnel in the Sites view: one tunnel for the app, shared by the worktrees you connect to it.
 extension Workspace {
     var tunnel: TunnelController { TunnelController.shared }
-    private var home: Workspace { mainWindow ?? self }
     private var everyState: [Worktree] { home.allWindows.flatMap { Array($0.states.values) } }
 
     /// Called once by the main window: follows the tunnel's changes and starts it again if it ran at the last quit.
