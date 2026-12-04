@@ -304,6 +304,8 @@ if CommandLine.arguments.dropFirst().first == "mcp" {
 
 // Claude Code then reads CLAUDE.md from the other repositories of a task, which it reaches as additional directories.
 setenv("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1", 0)
+// Terminals, and the tools they run such as pbcopy, need a UTF-8 locale to copy and show non-ASCII text.
+if let lang = TerminalText.lang() { setenv("LANG", lang, 0) }
 let application = NSApplication.shared
 let delegate = AppDelegate()
 application.setActivationPolicy(.regular)

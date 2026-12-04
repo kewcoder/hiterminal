@@ -17,6 +17,8 @@ final class FileBrowser: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
     private var restoring = false
     var select: ((String?) -> Void)?
     var dirty: ((String) -> Bool)?
+    /// Called after a file or folder moved to the Trash, with its path and whether it was a folder.
+    var removed: ((String, Bool) -> Void)?
     private var activePath: String?
     override init() {
         super.init()
@@ -33,6 +35,12 @@ final class FileBrowser: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
         outline.target = self; outline.action = #selector(clicked)
         outline.usesAlternatingRowBackgroundColors = false
         outline.setAccessibilityLabel("Worktree files")
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Reveal in Finder", action: #selector(revealClicked), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Copy Path", action: #selector(copyPathClicked), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Move to Trash…", action: #selector(trashClicked), keyEquivalent: "").target = self
+        outline.menu = menu
         let scroll = NSScrollView(); scroll.documentView = outline
         scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
         pin(vertical([title, padded(search, y: 4), padded(rootName, y: 6), rule(), scroll, rule(), padded(note, y: 7)]), in: navigator)
@@ -147,6 +155,45 @@ final class FileBrowser: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegat
             if outline.isItemExpanded(node) { outline.collapseItem(node) } else { outline.expandItem(node) }
         } else if node.path != activePath { select?(node.path) }
     }
+    private var clickedNode: FileNode? {
+        let row = outline.clickedRow >= 0 ? outline.clickedRow : outline.selectedRow
+        return row >= 0 ? outline.item(atRow: row) as? FileNode : nil
+    }
+    @objc private func revealClicked() {
+        if let node = clickedNode { NSWorkspace.shared.activateFileViewerSelecting([node.url]) }
+    }
+    @objc private func copyPathClicked() {
+        guard let node = clickedNode else { return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(node.path, forType: .string)
+    }
+    /// Moves a file or folder to the Trash after asking, so it can be put back from there.
+    @objc private func trashClicked() {
+        guard let node = clickedNode, !node.path.isEmpty, let window = content.window else { return }
+        let name = node.url.lastPathComponent
+        let unsaved = node.folder ? (dirtyPaths?(node.path) ?? false) : dirty?(node.path) == true
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Move “\(name)” to the Trash?"
+        alert.informativeText = (node.folder ? "The folder \(node.path) and everything in it go to the Trash." : "\(node.path) goes to the Trash.")
+            + (unsaved ? " Its unsaved changes in Hiterminal are discarded." : "") + " You can put it back from the Trash."
+        alert.addButton(withTitle: "Cancel")
+        let trash = alert.addButton(withTitle: "Move to Trash")
+        trash.hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            guard let self, answer == .alertSecondButtonReturn else { return }
+            do {
+                try FileManager.default.trashItem(at: node.url, resultingItemURL: nil)
+                self.note.stringValue = "Moved \(name) to the Trash"
+                self.removed?(node.path, node.folder)
+                if self.hits != nil { self.beginSearch() } else { self.refreshTree() }
+            } catch {
+                self.note.stringValue = "Could not move \(name) to the Trash: \(error.localizedDescription)"
+            }
+        }
+    }
+    /// Whether any file under a folder has unsaved changes.
+    var dirtyPaths: ((String) -> Bool)?
+
     func controlTextDidChange(_ obj: Notification) { beginSearch() }
     private func beginSearch() {
         work?.cancel()

@@ -281,6 +281,22 @@ import Darwin
         try check("Environment records round-trip through JSON", saved == record)
     }
 
+    static func terminalTextChecks() throws {
+        try check("Terminals get a UTF-8 locale when Hiterminal has none, preferring the person's region",
+                  TerminalText.lang(environment: [:], locale: "en_ID", available: { _ in false }) == "en_US.UTF-8"
+                  && TerminalText.lang(environment: [:], locale: "de_DE@calendar=gregorian", available: { $0 == "de_DE.UTF-8" }) == "de_DE.UTF-8"
+                  && TerminalText.lang(environment: [:], locale: "zh_Hans_CN", available: { $0 == "zh_CN.UTF-8" }) == "zh_CN.UTF-8")
+        try check("A locale the person already set is kept",
+                  TerminalText.lang(environment: ["LANG": "fr_FR.UTF-8"], locale: "en_US", available: { _ in true }) == nil
+                  && TerminalText.lang(environment: ["LC_ALL": "C"], locale: "en_US", available: { _ in true }) == nil
+                  && TerminalText.lang(environment: ["LANG": ""], locale: "en_US", available: { _ in false }) == "en_US.UTF-8")
+        try check("Dropped files type escaped paths, links type their address",
+                  TerminalText.dropped([URL(fileURLWithPath: "/Users/a/My Shot (1).png"), URL(fileURLWithPath: "/tmp/plain.txt"),
+                                        URL(string: "https://example.com/a?b=1")!])
+                  == "/Users/a/My\\ Shot\\ \\(1\\).png /tmp/plain.txt https://example.com/a?b=1 "
+                  && TerminalText.dropped([]) == nil)
+    }
+
     static func syntaxChecks() throws {
         func kinds(_ line: String, _ language: CodeLanguage, _ state: inout HighlightState) -> [String] {
             SyntaxHighlighter.tokens(line, language, &state).map { token in
@@ -704,6 +720,7 @@ import Darwin
         try markdownChecks()
         try tunnelChecks()
         try syntaxChecks()
+        try terminalTextChecks()
         print("\(checks) core checks passed")
     }
 }

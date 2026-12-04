@@ -4,8 +4,42 @@ import Darwin
 
 enum TerminalKind: String { case claude = "Claude Code", shell = "Shell" }
 
+/// The terminal's web view, which also takes files and links dropped on it and types their paths.
+final class TerminalWebView: WKWebView {
+    var dropped: ((String) -> Void)?
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        registerForDraggedTypes([.fileURL, .URL])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private func text(_ info: NSDraggingInfo) -> String? {
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] ?? []
+        return TerminalText.dropped(urls)
+    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        text(sender) != nil && dropped != nil ? .copy : super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        text(sender) != nil && dropped != nil ? .copy : super.draggingUpdated(sender)
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        text(sender) != nil && dropped != nil ? true : super.prepareForDragOperation(sender)
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let value = text(sender), let dropped else { return super.performDragOperation(sender) }
+        dropped(value)
+        return true
+    }
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if let sender, text(sender) != nil, dropped != nil { return }
+        super.concludeDragOperation(sender)
+    }
+}
+
 final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    let view: WKWebView
+    let view: TerminalWebView
     let kind: TerminalKind
     var onFocus: (() -> Void)?
     let root: URL
@@ -42,9 +76,11 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
             : nil
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        view = WKWebView(frame: .zero, configuration: config)
+        view = TerminalWebView(frame: .zero, configuration: config)
         super.init()
         view.navigationDelegate = self
+        // A dropped file types its path, as in Terminal.app; Claude Code then reads or attaches it.
+        view.dropped = { [weak self] text in self?.send(text); self?.focus() }
         config.userContentController.add(self, name: "pty")
         view.underPageBackgroundColor = NSColor(calibratedWhite: 0.118, alpha: 1)
         guard let page = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Terminal") else {

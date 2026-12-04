@@ -79,9 +79,11 @@ A new worktree starts with a Claude Code tab. Click **+** in the terminal tab ba
 
 Click a pane to focus it and show its **Active** indicator. Right-click a tab and choose **Close Tab**, or right-click a split pane’s dotted handle and choose **Close Pane**. Use separate shells for dev servers, tests, and Git commands. After Claude exits, its scrollback stays visible and **Restart Claude** starts it again in the same conversation.
 
+Drop files from the Finder, or links, on a terminal to type their paths, escaped as in Terminal.app, so Claude Code can read or attach them. Terminals run with a UTF-8 locale when Hiterminal has none, so text that Claude Code copies, such as emoji and bullets, pastes correctly elsewhere.
+
 ## Browse and edit Files
 
-Search by name or relative path, including hidden and Git-ignored files such as `.env`. Click a file to open it beside the file list. The document-plus button opens or creates a file at a relative path whose parent directory exists.
+Search by name or relative path, including hidden and Git-ignored files such as `.env`. Click a file to open it beside the file list. The document-plus button opens or creates a file at a relative path whose parent directory exists. Right-click a file or folder to reveal it in the Finder, copy its path, or move it to the Trash after confirming; its unsaved draft is discarded and it closes if it was open.
 
 The editor supports UTF-8 text files smaller than 8 MiB and preserves file permissions, BOMs, and line endings when saving. If the file changes on disk while you have edits, **Compare** shows the disk and draft versions. **Reload** asks before discarding the draft. Drafts stay in memory. Binary files and symbolic links display a status when opened.
 

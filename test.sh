@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
 mkdir -p build/module-cache "$temp/alpha" "$temp/beta" "$temp/gamma"
-xcrun swiftc -swift-version 5 -module-cache-path build/module-cache Sources/Git.swift Sources/FileDraft.swift Sources/FileListing.swift Sources/ClaudeHistory.swift Sources/WorktreePlan.swift Sources/Yerd.swift Sources/WorktreeEnvironment.swift Sources/Updater.swift Sources/MarkdownHTML.swift Sources/Cloudflare.swift Sources/SyntaxHighlight.swift Tests/CoreChecks.swift -o "$temp/core"
+xcrun swiftc -swift-version 5 -module-cache-path build/module-cache Sources/Git.swift Sources/FileDraft.swift Sources/FileListing.swift Sources/ClaudeHistory.swift Sources/WorktreePlan.swift Sources/Yerd.swift Sources/WorktreeEnvironment.swift Sources/Updater.swift Sources/MarkdownHTML.swift Sources/Cloudflare.swift Sources/SyntaxHighlight.swift Sources/TerminalText.swift Tests/CoreChecks.swift -o "$temp/core"
 "$temp/core"
 xcrun clang -Wall Sources/PTY.c Tests/pty.c -o "$temp/pty"
 cat > "$temp/claude-fixture" <<'FIXTURE'

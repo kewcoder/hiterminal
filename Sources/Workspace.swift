@@ -206,6 +206,10 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
         diff.openFile = { [weak self] path in self?.openFile(path); self?.showPanel(.files) }
         files.select = { [weak self] path in self?.openFile(path) }
         files.dirty = { [weak self] path in self?.current?.drafts[path]?.dirty == true }
+        files.dirtyPaths = { [weak self] folder in
+            self?.current?.drafts.contains { ($0.key == folder || $0.key.hasPrefix(folder + "/")) && $0.value.dirty } == true
+        }
+        files.removed = { [weak self] path, _ in self?.fileRemoved(path) }
         saved = Self.savedProjects()
         guard !separate else { redraw(); return }
         removeOrphanedEnvironments()
@@ -893,6 +897,13 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
             if state.drafts[path] == nil { state.drafts[path] = try FileDraft(folder: state.repo.root, path: path) }
             files.show(state.drafts[path], path: path); files.editor.checkDisk()
         } catch { files.show(nil, path: path, error: error.localizedDescription) }
+    }
+    /// A file or folder went to the Trash from Files: drop its drafts, and close it if it was open.
+    private func fileRemoved(_ path: String) {
+        guard let state = current else { return }
+        let inside: (String) -> Bool = { $0 == path || $0.hasPrefix(path + "/") }
+        state.drafts = state.drafts.filter { !inside($0.key) }
+        if let open = state.prefs.filePath ?? state.prefs.env, inside(open) { openFile(nil) } else { persist() }
     }
     @objc func saveFile() { if current?.prefs.panel == .files { files.editor.save() } }
     @objc func toggleMarkdownPreview() { if current?.prefs.panel == .files { files.editor.toggleMarkdown() } }
