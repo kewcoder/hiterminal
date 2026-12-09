@@ -915,6 +915,7 @@ final class Workspace: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTabl
     @objc func claudeHistory() { visibleDeck?.showHistory() }
     @objc func newShell() { visibleDeck?.addShell() }
     @objc func splitRight() { visibleDeck?.splitRight() }
+    @objc func toggleTerminalTabs() { TerminalTabPlacement.toggle() }
     @objc func splitBelow() { visibleDeck?.splitBelow() }
     @objc func closePane() { visibleDeck?.closeActive() }
     @objc func previousTab() { visibleDeck?.cycle(-1) }

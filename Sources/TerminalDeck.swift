@@ -3,6 +3,8 @@ import AppKit
 private final class Pane: NSObject {
     let grip = TerminalDragButton()
     var onClose: (() -> Void)?
+    /// Called when the session's status changes, so the tab list can show it.
+    var changed: (() -> Void)?
     var customTabName: String?
     let session: TerminalSession
     let view = NSView()
@@ -34,6 +36,7 @@ private final class Pane: NSObject {
         choose.isHidden = session.kind != .claude || (!session.needsExecutable && !session.exited)
         restart.isHidden = !session.exited && !session.needsExecutable
         restart.title = session.needsExecutable ? "Retry" : session.kind == .claude ? "Restart Claude" : "Restart Shell"
+        changed?()
     }
     func highlight(_ selected: Bool) {
         activeBadge.isHidden = !selected
@@ -113,6 +116,35 @@ private indirect enum PaneLayout {
         }
     }
 }
+/// Where terminal tabs are listed: in a row above the terminals, or in a list on their right. One setting for every window.
+enum TerminalTabPlacement: String {
+    case top, right
+    static let changed = Notification.Name("HiterminalTerminalTabPlacement")
+    static var current: TerminalTabPlacement {
+        get { TerminalTabPlacement(rawValue: UserDefaults.standard.string(forKey: "terminalTabPlacement") ?? "") ?? .top }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: "terminalTabPlacement")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+    static func toggle() { current = current == .top ? .right : .top }
+
+    static let widths: ClosedRange<CGFloat> = 160...420
+    static let defaultWidth: CGFloat = 220
+    static var width: CGFloat {
+        get {
+            let saved = CGFloat(UserDefaults.standard.double(forKey: "terminalTabListWidth"))
+            return saved > 0 ? min(widths.upperBound, max(widths.lowerBound, saved)) : defaultWidth
+        }
+        set {
+            UserDefaults.standard.set(Double(newValue), forKey: "terminalTabListWidth")
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+}
+
+private final class TabListView: NSView { override var isFlipped: Bool { true } }
+
 private final class TerminalTab {
     let id = UUID(), holder = NSView()
     var name: String
@@ -133,6 +165,13 @@ final class TerminalDeck: NSObject {
     private var serial = 0
     private let tabStrip = NSStackView()
     private let tabScroll = NSScrollView()
+    /// The list of tabs on the right of the terminals, shown instead of the row when the placement is `.right`.
+    private let side = NSView(), sideStack = NSStackView(), sideScroll = NSScrollView()
+    private let sideHandle = ResizeHandle()
+    private var sideWidth: NSLayoutConstraint!, pageToEdge: NSLayoutConstraint!, pageToSide: NSLayoutConstraint!
+    private var placementButton: NSButton!, listSpacer: NSView!, tabCount: NSTextField!
+    private var placement = TerminalTabPlacement.current
+    private var refreshQueued = false
     private var empty: NSView!
     private enum Source { case tab(TerminalTab), pane(Pane), new(TerminalKind) }
     private enum Destination { case bar(Int), edge(TerminalTab, Pane, DockEdge) }
@@ -162,15 +201,28 @@ final class TerminalDeck: NSObject {
         historyButton = button("", "clock.arrow.circlepath", target: self, action: #selector(showHistory))
         historyButton.toolTip = "Claude Code chats in this worktree"
         historyButton.setAccessibilityLabel("Claude Code chat history")
-        let bar = stack([tabScroll, historyButton, launcher(.shell, "terminal", #selector(addShell)),
+        placementButton = button("", "sidebar.right", target: self, action: #selector(togglePlacement))
+        tabCount = label("", size: 11, weight: .medium, color: .secondaryLabelColor)
+        listSpacer = spacer()
+        let bar = stack([tabScroll, tabCount, listSpacer, historyButton, placementButton, launcher(.shell, "terminal", #selector(addShell)),
                          launcher(.claude, "plus", #selector(addClaude))], gap: 4)
+        bar.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
         let row = padded(bar, x: 9, y: 2)
         actionRow = row
         preview.wantsLayer = true
         preview.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
         preview.layer?.borderColor = NSColor.controlAccentColor.cgColor
         preview.layer?.borderWidth = 2; preview.layer?.cornerRadius = 5
-        pin(vertical([row, rule(), page]), in: content)
+        // The terminals and the tab list take all the height the tab row and its rule leave.
+        let body = NSView()
+        body.setContentHuggingPriority(.init(1), for: .vertical)
+        body.setContentCompressionResistancePriority(.init(1), for: .vertical)
+        let column = vertical([row, rule(), body])
+        column.distribution = .fill
+        pin(column, in: content)
+        buildSide(in: body)
+        NotificationCenter.default.addObserver(self, selector: #selector(placementChanged), name: TerminalTabPlacement.changed, object: nil)
+        applyPlacement()
         let blank = button("New Claude Tab", "plus", target: self, action: #selector(addClaude))
         empty = NSView(); blank.translatesAutoresizingMaskIntoConstraints = false; empty.addSubview(blank)
         NSLayoutConstraint.activate([blank.centerXAnchor.constraint(equalTo: empty.centerXAnchor), blank.centerYAnchor.constraint(equalTo: empty.centerYAnchor)])
@@ -180,9 +232,93 @@ final class TerminalDeck: NSObject {
             if let first = tabs.first { activate(first) }
         } else if startWithClaude { addClaude() }
     }
+    private func buildSide(in body: NSView) {
+        page.translatesAutoresizingMaskIntoConstraints = false; body.addSubview(page)
+        sideStack.orientation = .vertical; sideStack.alignment = .leading; sideStack.spacing = 3
+        sideStack.translatesAutoresizingMaskIntoConstraints = false
+        let list = TabListView(); list.translatesAutoresizingMaskIntoConstraints = false; list.addSubview(sideStack)
+        sideScroll.documentView = list; sideScroll.drawsBackground = false
+        sideScroll.hasVerticalScroller = true; sideScroll.autohidesScrollers = true
+        let line = NSBox(); line.boxType = .separator
+        // A separator box starts out horizontal and hugs its height; this one runs the list's full height.
+        line.setContentHuggingPriority(.init(1), for: .vertical)
+        line.setContentCompressionResistancePriority(.init(1), for: .vertical)
+        let views: [NSView] = [line, sideScroll]
+        views.forEach { $0.translatesAutoresizingMaskIntoConstraints = false; side.addSubview($0) }
+        side.translatesAutoresizingMaskIntoConstraints = false; body.addSubview(side)
+        sideHandle.translatesAutoresizingMaskIntoConstraints = false; body.addSubview(sideHandle)
+        sideHandle.toolTip = "Drag to resize the tab list. Double-click to reset."
+        sideHandle.setAccessibilityLabel("Resize terminal tab list")
+        sideWidth = side.widthAnchor.constraint(equalToConstant: TerminalTabPlacement.width)
+        pageToEdge = page.trailingAnchor.constraint(equalTo: body.trailingAnchor)
+        pageToSide = page.trailingAnchor.constraint(equalTo: side.leadingAnchor)
+        NSLayoutConstraint.activate([
+            page.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            page.topAnchor.constraint(equalTo: body.topAnchor), page.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            side.topAnchor.constraint(equalTo: body.topAnchor), side.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            side.trailingAnchor.constraint(equalTo: body.trailingAnchor), sideWidth,
+            line.leadingAnchor.constraint(equalTo: side.leadingAnchor), line.widthAnchor.constraint(equalToConstant: 1),
+            line.topAnchor.constraint(equalTo: side.topAnchor), line.bottomAnchor.constraint(equalTo: side.bottomAnchor),
+            sideScroll.leadingAnchor.constraint(equalTo: line.trailingAnchor), sideScroll.trailingAnchor.constraint(equalTo: side.trailingAnchor),
+            sideScroll.topAnchor.constraint(equalTo: side.topAnchor), sideScroll.bottomAnchor.constraint(equalTo: side.bottomAnchor),
+            list.leadingAnchor.constraint(equalTo: sideScroll.contentView.leadingAnchor),
+            list.topAnchor.constraint(equalTo: sideScroll.contentView.topAnchor),
+            list.widthAnchor.constraint(equalTo: sideScroll.contentView.widthAnchor),
+            sideStack.leadingAnchor.constraint(equalTo: list.leadingAnchor, constant: 6),
+            sideStack.trailingAnchor.constraint(equalTo: list.trailingAnchor, constant: -6),
+            sideStack.topAnchor.constraint(equalTo: list.topAnchor, constant: 6),
+            sideStack.bottomAnchor.constraint(equalTo: list.bottomAnchor, constant: -6),
+            sideHandle.centerXAnchor.constraint(equalTo: side.leadingAnchor), sideHandle.widthAnchor.constraint(equalToConstant: 6),
+            sideHandle.topAnchor.constraint(equalTo: body.topAnchor), sideHandle.bottomAnchor.constraint(equalTo: body.bottomAnchor)
+        ])
+        var start = TerminalTabPlacement.defaultWidth
+        sideHandle.began = { [weak self] in start = self?.sideWidth.constant ?? TerminalTabPlacement.defaultWidth }
+        sideHandle.dragged = { [weak self] offset in
+            guard let self else { return }
+            let range = TerminalTabPlacement.widths
+            let limit = min(range.upperBound, max(range.lowerBound, body.bounds.width - 300))
+            // The list is on the right, so dragging left widens it.
+            self.sideWidth.constant = min(limit, max(range.lowerBound, (start - offset).rounded()))
+        }
+        sideHandle.reset = { [weak self] in self?.sideWidth.constant = TerminalTabPlacement.defaultWidth }
+        sideHandle.ended = { [weak self] in
+            guard let self else { return }
+            TerminalTabPlacement.width = self.sideWidth.constant
+        }
+    }
+
+    @objc private func togglePlacement() { TerminalTabPlacement.toggle() }
+    @objc private func placementChanged() { applyPlacement() }
+
+    private func applyPlacement() {
+        placement = TerminalTabPlacement.current
+        let right = placement == .right
+        sideWidth.constant = TerminalTabPlacement.width
+        if right { pageToEdge.isActive = false; pageToSide.isActive = true }
+        else { pageToSide.isActive = false; pageToEdge.isActive = true }
+        side.isHidden = !right; sideHandle.isHidden = !right
+        tabScroll.isHidden = right; listSpacer.isHidden = !right; tabCount.isHidden = !right
+        placementButton.image = NSImage(systemSymbolName: right ? "rectangle.topthird.inset.filled" : "sidebar.right",
+                                        accessibilityDescription: nil)
+        placementButton.toolTip = right ? "Show tabs in a row on top" : "Show tabs in a list on the right"
+        placementButton.setAccessibilityLabel(placementButton.toolTip)
+        refreshTabs()
+    }
+
+    /// Statuses change often while processes start and stop, so the list redraws once per run of changes.
+    private func statusChanged() {
+        guard placement == .right, !refreshQueued else { return }
+        refreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshQueued = false; self.refreshTabs()
+        }
+    }
+
     private func makePane(_ kind: TerminalKind, command: String? = nil, claudeSession: String? = nil) -> Pane {
         let pane = Pane(root: root, kind: kind, command: command, claudeSession: claudeSession)
         wire(pane.grip, source: .pane(pane))
+        pane.changed = { [weak self] in self?.statusChanged() }
         pane.onClose = { [weak self, weak pane] in
             guard let self, let pane, let tab = self.selected,
                   tab.layout.panes.contains(where: { $0 === pane }) else { return }
@@ -337,8 +473,75 @@ final class TerminalDeck: NSObject {
         for t in tabs { t.holder.isHidden = t !== tab }
         refreshTabs(); focus()
     }
+    private func tabMenu(_ tab: TerminalTab) -> NSMenu {
+        let menu = NSMenu()
+        let rename = NSMenuItem(title: "Rename Tab…", action: #selector(renameTab(_:)), keyEquivalent: "")
+        rename.target = self; rename.representedObject = tab
+        menu.addItem(rename)
+        let close = NSMenuItem(title: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "")
+        close.target = self; close.representedObject = tab
+        menu.addItem(close)
+        return menu
+    }
+
+    /// What a tab runs and whether it is still running, for the list.
+    private func detail(_ tab: TerminalTab) -> (text: String, symbol: String, color: NSColor) {
+        let panes = tab.layout.panes, session = tab.active.session
+        let symbol = session.kind == .claude ? "sparkles" : session.command != nil ? "play.fill" : "terminal"
+        let color: NSColor = session.running ? .systemGreen : session.exited ? .secondaryLabelColor : .systemOrange
+        if panes.count > 1 {
+            let running = panes.filter { $0.session.running }.count
+            return ("\(panes.count) panes · \(running) running", symbol, color)
+        }
+        let what = session.command.map { String($0.split(whereSeparator: \.isNewline).first ?? "") } ?? session.kind.rawValue
+        let state = session.running ? "running" : session.exited ? (session.exitCode.map { "exited \($0)" } ?? "stopped") : "starting"
+        return (what + " · " + state, symbol, color)
+    }
+
+    private func listRow(_ tab: TerminalTab, index: Int, active: Bool) -> NSView {
+        let info = detail(tab)
+        let row = NSView(); row.wantsLayer = true; row.layer?.cornerRadius = 6
+        if active {
+            row.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
+            row.layer?.borderColor = NSColor.controlAccentColor.cgColor; row.layer?.borderWidth = 1.5
+        }
+        let icon = NSImageView(image: NSImage(systemSymbolName: info.symbol, accessibilityDescription: nil) ?? NSImage())
+        icon.contentTintColor = info.color
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        let name = label(tab.name, size: 12, weight: active ? .semibold : .regular)
+        let sub = label(info.text, size: 10.5, color: .secondaryLabelColor)
+        for field in [name, sub] {
+            field.lineBreakMode = .byTruncatingTail
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        let text = stack([name, sub], .vertical, gap: 1)
+        let line = padded(stack([icon, text], gap: 7), x: 8, y: 5)
+        pin(line, in: row)
+        let hit = TerminalDragButton(title: "", target: self, action: #selector(clickedTab(_:)))
+        hit.isTransparent = true; hit.tag = index
+        hit.toolTip = tab.name + " — " + info.text
+        hit.setAccessibilityLabel(tab.name + ", " + info.text)
+        hit.menu = tabMenu(tab)
+        wire(hit, source: .tab(tab))
+        pin(hit, in: row)
+        return row
+    }
+
     private func refreshTabs() {
         tabStrip.arrangedSubviews.forEach { tabStrip.removeArrangedSubview($0); $0.removeFromSuperview() }
+        sideStack.arrangedSubviews.forEach { sideStack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        if placement == .right {
+            let running = tabs.flatMap { $0.layout.panes }.filter { $0.session.running }.count
+            tabCount.stringValue = tabs.isEmpty ? "No terminals" : "\(tabs.count) tab" + (tabs.count == 1 ? "" : "s") + " · \(running) running"
+            for (index, tab) in tabs.enumerated() {
+                let row = listRow(tab, index: index, active: tab === selected)
+                sideStack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: sideStack.widthAnchor).isActive = true
+                if tab === selected { DispatchQueue.main.async { row.scrollToVisible(row.bounds) } }
+            }
+            return
+        }
         for (index, tab) in tabs.enumerated() {
             let count = tab.layout.panes.count
             let b = TerminalDragButton(title: tab.name + (count > 1 ? " · \(count)" : ""), target: self, action: #selector(clickedTab(_:)))
@@ -355,14 +558,7 @@ final class TerminalDeck: NSObject {
             }
             b.toolTip = tab.name
             b.setAccessibilityLabel(tab.name)
-            let menu = NSMenu()
-            let rename = NSMenuItem(title: "Rename Tab…", action: #selector(renameTab(_:)), keyEquivalent: "")
-            rename.target = self; rename.representedObject = tab
-            menu.addItem(rename)
-            let close = NSMenuItem(title: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "")
-            close.target = self; close.representedObject = tab
-            menu.addItem(close)
-            b.menu = menu
+            b.menu = tabMenu(tab)
             tabStrip.addArrangedSubview(b)
             if active { DispatchQueue.main.async { b.scrollToVisible(b.bounds) } }
         }
@@ -416,7 +612,16 @@ final class TerminalDeck: NSObject {
         }
         let destination: Destination
         let region: NSRect
-        if actionRow.bounds.contains(actionRow.convert(point, from: nil)) {
+        if !side.isHidden, side.bounds.contains(side.convert(point, from: nil)) {
+            let rows = sideStack.arrangedSubviews
+            let index = rows.firstIndex { row in row.convert(point, from: nil).y > row.bounds.midY } ?? tabs.count
+            destination = .bar(index)
+            let list = content.convert(side.bounds, from: side)
+            var y = list.maxY - 4
+            if index < rows.count { y = content.convert(rows[index].bounds, from: rows[index]).maxY + 1.5 }
+            else if let last = rows.last { y = content.convert(last.bounds, from: last).minY - 1.5 }
+            region = NSRect(x: list.minX + 6, y: y - 1.5, width: list.width - 12, height: 3)
+        } else if actionRow.bounds.contains(actionRow.convert(point, from: nil)) {
             let index = tabStrip.arrangedSubviews.firstIndex { control in
                 control.convert(point, from: nil).x < control.bounds.midX
             } ?? tabs.count

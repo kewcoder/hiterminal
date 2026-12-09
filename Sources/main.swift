@@ -148,6 +148,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         command(term, "Split Right · Shell", #selector(Workspace.splitRight), "d", target: workspace)
         command(term, "Split Below · Shell", #selector(Workspace.splitBelow), "D", target: workspace)
         term.addItem(.separator())
+        command(term, "Show Tabs on Top or Right", #selector(Workspace.toggleTerminalTabs), "l", target: workspace)
+        term.items.last?.keyEquivalentModifierMask = [.command, .option]
         command(term, "Previous Tab", #selector(Workspace.previousTab), "{", target: workspace)
         command(term, "Next Tab", #selector(Workspace.nextTab), "}", target: workspace)
         command(term, "Close Active Terminal", #selector(Workspace.closePane), "w", target: workspace)
