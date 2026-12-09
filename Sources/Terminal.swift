@@ -199,6 +199,8 @@ final class TerminalSession: NSObject, WKScriptMessageHandler, WKNavigationDeleg
         guard message.frameInfo.isMainFrame, let msg = message.body as? [String: Any] else { return }
         switch msg["kind"] as? String {
         case "focus": onFocus?()
+        case "open":
+            if let url = TerminalText.webAddress(msg["url"] as? String) { NSWorkspace.shared.open(url) }
         case "ready":
             ready = true; start(); if wantsFocus { focus() }
         case "resize":

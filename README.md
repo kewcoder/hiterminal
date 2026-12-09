@@ -79,7 +79,7 @@ A new worktree starts with a Claude Code tab. Click **+** in the terminal tab ba
 
 Click a pane to focus it and show its **Active** indicator. Right-click a tab and choose **Close Tab**, or right-click a split pane’s dotted handle and choose **Close Pane**. Use separate shells for dev servers, tests, and Git commands. After Claude exits, its scrollback stays visible and **Restart Claude** starts it again in the same conversation.
 
-Drop files from the Finder, or links, on a terminal to type their paths, escaped as in Terminal.app, so Claude Code can read or attach them. Terminals run with a UTF-8 locale when Hiterminal has none, so text that Claude Code copies, such as emoji and bullets, pastes correctly elsewhere.
+Drop files from the Finder, or links, on a terminal to type their paths, escaped as in Terminal.app, so Claude Code can read or attach them. Web addresses in a terminal are links: hover one to underline it and click it to open it in your browser. This works for a long address that Claude Code breaks across rows, and for links a program marks itself. Only `http` and `https` links open. Terminals run with a UTF-8 locale when Hiterminal has none, so text that Claude Code copies, such as emoji and bullets, pastes correctly elsewhere.
 
 ## Browse and edit Files
 

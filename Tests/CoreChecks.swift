@@ -295,6 +295,12 @@ import Darwin
                                         URL(string: "https://example.com/a?b=1")!])
                   == "/Users/a/My\\ Shot\\ \\(1\\).png /tmp/plain.txt https://example.com/a?b=1 "
                   && TerminalText.dropped([]) == nil)
+        try check("Clicked terminal links open only web addresses",
+                  TerminalText.webAddress("https://github.com/a/b/pull/1?x=1#y")?.host == "github.com"
+                  && TerminalText.webAddress("http://dashboard.hitpay.test/")?.host == "dashboard.hitpay.test"
+                  && TerminalText.webAddress("file:///Applications/Calculator.app") == nil
+                  && TerminalText.webAddress("javascript:alert(1)") == nil
+                  && TerminalText.webAddress("https://") == nil && TerminalText.webAddress(nil) == nil)
     }
 
     static func syntaxChecks() throws {

@@ -25,6 +25,15 @@ enum TerminalText {
         return parts.isEmpty ? nil : parts.joined(separator: " ") + " "
     }
 
+    /// A link clicked in a terminal, when it is a web address the browser should open. Anything else a program
+    /// prints, such as file: or app links, is refused so a click cannot launch an app.
+    static func webAddress(_ text: String?) -> URL? {
+        guard let text, text.count <= 8192, let url = URL(string: text),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
     static func escape(_ path: String) -> String {
         let special = Set(" \t\n\\'\"`$&|;<>()[]{}*?!#~")
         return String(path.flatMap { special.contains($0) ? ["\\", $0] : [$0] })
